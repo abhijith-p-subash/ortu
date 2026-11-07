@@ -310,11 +310,9 @@ pub fn run() {
                 }
             }
 
-            // ---------------- POPUP WINDOW (LAZY) ----------------
-            // The popup WebView is created on first use (hotkey) instead of at
-            // startup, to cut launch time and idle memory (a second WebView is
-            // the largest idle cost). toggle_popup()/show_popup() build it on
-            // demand via ensure_popup_window().
+            // Preload on Linux so its keyboard handlers are ready on first use.
+            #[cfg(target_os = "linux")]
+            let _ = ensure_popup_window(app.handle());
 
             // ---------------- CLIPBOARD LISTENER ----------------
             startup_trace("setup: start clipboard listener");
@@ -669,6 +667,19 @@ fn ensure_popup_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
             api.prevent_close();
             let _ = w.hide();
         } else if let tauri::WindowEvent::Focused(false) = e {
+            #[cfg(target_os = "linux")]
+            {
+                let popup = w.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    if popup.is_visible().unwrap_or(false)
+                        && !popup.is_focused().unwrap_or(true)
+                    {
+                        let _ = popup.hide();
+                    }
+                });
+            }
+            #[cfg(not(target_os = "linux"))]
             let _ = w.hide();
         }
     });
@@ -837,7 +848,28 @@ fn show_popup(app: &tauri::AppHandle) {
             });
         }
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = window.set_always_on_top(true);
+            let popup = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                use gtk::glib::Cast;
+                use gtk::prelude::*;
+
+                if let Ok(gtk_window) = popup.gtk_window() {
+                    gtk_window.show_all();
+                    if let Some(xwindow) = gtk_window.window().and_then(|w| w.downcast::<gdkx11::X11Window>().ok()) {
+                        let timestamp = gdkx11::functions::x11_get_server_time(&xwindow);
+                        xwindow.set_user_time(timestamp);
+                        gtk_window.present_with_time(timestamp);
+                    } else {
+                        gtk_window.present();
+                    }
+                }
+            });
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = window.show();
             let _ = window.set_focus();
