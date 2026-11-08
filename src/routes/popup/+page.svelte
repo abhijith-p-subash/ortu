@@ -274,8 +274,6 @@
     try { currentPlatform = platform(); } catch { /* keep default */ }
 
     window.addEventListener("keydown", handleKeydown);
-    // The first native focus event can arrive before the async listener is ready.
-    searchInput?.focus();
     const preventContextMenu = (e: MouseEvent) => e.preventDefault();
     window.addEventListener("contextmenu", preventContextMenu);
 
