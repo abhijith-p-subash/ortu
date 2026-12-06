@@ -284,14 +284,14 @@ fn is_wayland_session() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn wtype_args(key: &str) -> [&str; 6] {
-    ["-M", "ctrl", "-k", key, "-m", "ctrl"]
+fn wtype_args<'a>(modifier: &'a str, key: &'a str) -> [&'a str; 6] {
+    ["-M", modifier, "-k", key, "-m", modifier]
 }
 
 #[cfg(target_os = "linux")]
-fn send_ctrl_with_wtype(key: &str) -> Result<(), String> {
+fn send_with_wtype(modifier: &str, key: &str) -> Result<(), String> {
     let status = std::process::Command::new("wtype")
-        .args(wtype_args(key))
+        .args(wtype_args(modifier, key))
         .status()
         .map_err(|e| format!("Could not run wtype (is it installed?): {e}"))?;
 
@@ -299,6 +299,37 @@ fn send_ctrl_with_wtype(key: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("wtype failed ({status})"))
+    }
+}
+
+/// Terminals paste the PRIMARY selection on Shift+Insert while other apps paste
+/// the clipboard, so the text has to be in both. Returns false when the clipboard
+/// holds no text (e.g. an image) or PRIMARY could not be written.
+#[cfg(target_os = "linux")]
+fn mirror_clipboard_to_primary() -> bool {
+    use arboard::{Clipboard, LinuxClipboardKind, SetExtLinux};
+
+    let Ok(mut clipboard) = Clipboard::new() else {
+        return false;
+    };
+    match clipboard.get_text() {
+        Ok(text) => clipboard
+            .set()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text(text)
+            .is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Shift+Insert reaches terminals and GUI apps alike. Without text in PRIMARY a
+/// terminal would paste something stale, so fall back to Ctrl+V.
+#[cfg(target_os = "linux")]
+fn linux_paste_chord(text_in_primary: bool) -> (&'static str, &'static str) {
+    if text_in_primary {
+        ("shift", "Insert")
+    } else {
+        ("ctrl", "v")
     }
 }
 
@@ -311,8 +342,11 @@ fn send_paste_shortcut() -> Result<(), String> {
     log::info!("Sending paste shortcut");
 
     #[cfg(target_os = "linux")]
+    let (modifier, key) = linux_paste_chord(mirror_clipboard_to_primary());
+
+    #[cfg(target_os = "linux")]
     if is_wayland_session() {
-        return send_ctrl_with_wtype("v");
+        return send_with_wtype(modifier, key);
     }
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
@@ -329,11 +363,23 @@ fn send_paste_shortcut() -> Result<(), String> {
         let _ = enigo.key(Key::Meta, Direction::Release);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
         let _ = enigo.key(Key::Control, Direction::Press);
         let _ = enigo.key(Key::Unicode('v'), Direction::Click);
         let _ = enigo.key(Key::Control, Direction::Release);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let (modifier, key) = if modifier == "shift" {
+            (Key::Shift, Key::Insert)
+        } else {
+            (Key::Control, Key::Unicode(key.chars().next().unwrap_or('v')))
+        };
+        let _ = enigo.key(modifier, Direction::Press);
+        let _ = enigo.key(key, Direction::Click);
+        let _ = enigo.key(modifier, Direction::Release);
     }
 
     Ok(())
@@ -351,7 +397,7 @@ fn send_copy_shortcut() -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     if is_wayland_session() {
-        return send_ctrl_with_wtype("c");
+        return send_with_wtype("ctrl", "c");
     }
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
@@ -972,9 +1018,19 @@ mod snippet_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn wtype_args_press_ctrl_tap_key_and_release_ctrl() {
-        assert_eq!(super::wtype_args("v"), ["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
-        assert_eq!(super::wtype_args("c"), ["-M", "ctrl", "-k", "c", "-m", "ctrl"]);
+    fn wtype_args_hold_the_modifier_around_the_key() {
+        assert_eq!(super::wtype_args("ctrl", "c"), ["-M", "ctrl", "-k", "c", "-m", "ctrl"]);
+        assert_eq!(
+            super::wtype_args("shift", "Insert"),
+            ["-M", "shift", "-k", "Insert", "-m", "shift"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_pastes_text_with_shift_insert_and_the_rest_with_ctrl_v() {
+        assert_eq!(super::linux_paste_chord(true), ("shift", "Insert"));
+        assert_eq!(super::linux_paste_chord(false), ("ctrl", "v"));
     }
 
     #[test]

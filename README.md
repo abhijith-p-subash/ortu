@@ -150,7 +150,7 @@ window-rule {
   - **macOS:** Xcode Command Line Tools
   - **Windows:** WebView2 Runtime + MSVC build tools
   - **Linux:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libxdo-dev`
-  - **Linux on Wayland (runtime):** `wtype`, used to send the paste and copy shortcuts
+  - **Linux on Wayland (runtime):** `wtype`, used to send the paste and copy shortcuts. On Linux, text is pasted with `Shift+Insert` and written to the primary selection too, so it also works in terminals
 
 ### Run in development
 

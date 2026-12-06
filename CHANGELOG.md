@@ -24,6 +24,7 @@ First release of this fork.
 - `ortu --popup` toggles the quick popup.
 - `Ctrl+J` / `Ctrl+K` move the selection.
 - Setting to paste automatically from the popup or only copy.
+- On Linux, text is pasted with `Shift+Insert`, which also works in terminals.
 - **Copies marked confidential are skipped (macOS)** — password managers such
   as 1Password, Bitwarden, KeePassXC, Strongbox and Enpass flag copied passwords
   as confidential using the [nspasteboard.org](https://nspasteboard.org)
