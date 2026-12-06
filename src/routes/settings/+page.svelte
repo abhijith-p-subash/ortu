@@ -136,17 +136,33 @@
   const RETENTION_MAX = [
     { value: 0, label: "Unlimited" }, { value: 500, label: "500" },
     { value: 1000, label: "1,000" }, { value: 5000, label: "5,000" },
+    { value: 10000, label: "10,000" },
   ];
+  const isPreset = (max: number) => RETENTION_MAX.some((opt) => opt.value === max);
+  // Applied only on submit: a lower limit deletes entries right away, so it
+  // must never take effect halfway through typing a number.
+  let customMax = $state("");
+  function applyCustomMax(event: SubmitEvent) {
+    event.preventDefault();
+    const max = Number(customMax);
+    if (!Number.isInteger(max) || max < 1) {
+      showToast("Enter a whole number of 1 or more", "error");
+      return;
+    }
+    applyRetention(retentionMode, max);
+  }
   async function loadRetention() {
     try {
       const d = (await invoke("get_setting", { key: "retention_days" })) as string | null;
       retentionMode = d && d.trim() ? d : "0";
       const m = (await invoke("get_setting", { key: "retention_max_items" })) as string | null;
       retentionMax = m ? parseInt(m) || 0 : 0;
+      customMax = isPreset(retentionMax) ? "" : String(retentionMax);
     } catch { /* defaults */ }
   }
   async function applyRetention(mode: string, max: number) {
     retentionMode = mode; retentionMax = max;
+    if (isPreset(max)) customMax = "";
     try {
       await invoke("set_setting", { key: "retention_days", value: mode });
       await invoke("set_setting", { key: "retention_max_items", value: String(max) });
@@ -400,6 +416,19 @@
               {/each}
             </div>
           </div>
+          <form onsubmit={applyCustomMax} class="flex items-center justify-end gap-2">
+            <label for="custom-max" class="text-[11px] {isPreset(retentionMax) ? 'text-fg/40' : 'text-accent font-medium'}">Custom</label>
+            <input
+              id="custom-max"
+              type="text"
+              inputmode="numeric"
+              placeholder="e.g. 20000"
+              bind:value={customMax}
+              class="w-24 rounded-md border bg-overlay/[0.04] px-2 py-1 text-right text-[11px] text-fg/80 focus:outline-none
+                {isPreset(retentionMax) ? 'border-overlay/[0.12]' : 'border-accent'}"
+            />
+            <button type="submit" class="px-2 py-1 rounded-md text-[11px] font-medium text-fg/60 border border-overlay/[0.12] hover:text-fg/90">Set</button>
+          </form>
           <p class="text-[10px] text-fg/40 leading-relaxed">
             {#if retentionMode === "reboot"}<span class="text-fg/60">On reboot</span> clears all ungrouped &amp; unpinned items every time your computer restarts.{:else}History is kept across restarts; older ungrouped items are cleared per the limits above.{/if}
             Pinned items and items in your groups are always kept.

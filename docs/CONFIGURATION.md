@@ -18,7 +18,7 @@ SQLite database — there are no external config files to edit by hand.
 | Skip content marked confidential | `skip_concealed_clips` | `0` \| `1` | unset = on |
 | Pause capture (header pill) | `capture_paused` | `0` \| `1` | `0` (capturing) |
 | Keep history for | `retention_days` | `reboot` \| `0` \| `7` \| `30` \| `90` | `0` (forever) |
-| Max items | `retention_max_items` | `0` (unlimited) \| `500` \| `1000` \| `5000` | `0` |
+| Max items | `retention_max_items` | `0` (unlimited), `500`, `1000`, `5000`, `10000` or any custom number | `0` |
 | Global shortcuts | `shortcut_<action>` | Tauri accelerator string | see [SHORTCUTS.md](SHORTCUTS.md) |
 
 > Keys not listed here (e.g. `boot_session_id`, `fts_built`) are internal

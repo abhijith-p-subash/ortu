@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Max items: a 10,000 option and a custom value.
 - Setting to hide entries that are in your groups from the history and its
   search. Group and type filters are unaffected.
 
