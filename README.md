@@ -54,6 +54,7 @@ Based on upstream commit
 | Confidential copies | Skipped on macOS | Skipped on macOS, Windows and Wayland |
 | Linux install | Packages | Also a `curl` installer; `libxdo` not needed |
 | Accent color | Orange | Selectable |
+| Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Coming from CopyQ | — | [Migration guide](docs/MIGRATING_FROM_COPYQ.md) |
 | Builds and updates | Upstream releases | This fork's releases, signed with its own key |
 

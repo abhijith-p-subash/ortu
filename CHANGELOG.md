@@ -19,11 +19,13 @@ First release of this fork.
 ### Fixed
 - Searching matches entry descriptions, including in the type filters.
 - The popup no longer renders see-through on Linux Wayland.
+- Sidebar labels are left aligned instead of centred.
 
 ### Added
 - Wayland support for capture, copy and paste (needs `wtype`).
 - `ortu --popup` toggles the quick popup.
 - Selectable accent color.
+- Images filter in the sidebar.
 - Copies marked confidential are now skipped on Windows and Linux (Wayland) too.
 - `Ctrl+J` / `Ctrl+K` move the selection.
 - Setting to paste automatically from the popup or only copy.

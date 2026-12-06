@@ -214,11 +214,12 @@
     const url    = allItems.filter(i => i.category === "URL").length;
     const text   = allItems.filter(i => i.category === "Text").length;
     const files  = allItems.filter(i => i.content_type === "files").length;
+    const images = allItems.filter(i => i.content_type === "image").length;
     const groupCounts: Record<string, number> = {};
     for (const g of groups) {
       groupCounts[g] = allItems.filter(i => i.groups?.includes(g)).length;
     }
-    return { all, url, text, files, groups: groupCounts };
+    return { all, url, text, images, files, groups: groupCounts };
   });
 
   // ── Platform / version ─────────────────────────────────
@@ -979,7 +980,7 @@
             <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-accent rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === null ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === null ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => { selectedGroup = null; }}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === null ? 'text-accent' : 'text-fg/38'}">
@@ -1000,7 +1001,7 @@
             <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === 'URL' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'URL' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => (selectedGroup = "URL")}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'URL' ? 'text-[#AEB291]' : 'text-fg/38'}">
@@ -1019,7 +1020,7 @@
             <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === 'Text' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'Text' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => (selectedGroup = "Text")}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Text' ? 'text-[#AEB291]' : 'text-fg/38'}">
@@ -1032,13 +1033,32 @@
           </button>
         </div>
 
+        <!-- Images -->
+        <div class="relative flex items-center">
+          {#if selectedGroup === 'Images'}
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
+          {/if}
+          <button
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'Images' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            onclick={() => (selectedGroup = "Images")}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Images' ? 'text-[#AEB291]' : 'text-fg/38'}">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+            </svg>
+            <span class="flex-1 min-w-0 truncate">Images</span>
+            {#if sidebarCounts.images > 0}
+              <span class="text-[10px] text-fg/32 tabular-nums shrink-0">{sidebarCounts.images}</span>
+            {/if}
+          </button>
+        </div>
+
         <!-- Files -->
         <div class="relative flex items-center">
           {#if selectedGroup === 'Files'}
             <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === 'Files' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'Files' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => (selectedGroup = "Files")}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Files' ? 'text-[#AEB291]' : 'text-fg/38'}">
@@ -1074,7 +1094,7 @@
                 onkeydown={(e) => { if (e.key === "Enter") renameGroup(); if (e.key === "Escape") editingGroup = null; }} />
             {:else}
               <button
-                class="flex-1 min-w-0 flex items-center pl-3 pr-1 py-1.5 text-[13px] truncate transition-colors {selectedGroup === group ? 'text-fg font-medium' : 'text-fg/52 hover:text-fg/80'}"
+                class="flex-1 min-w-0 flex items-center pl-3 pr-1 py-1.5 text-left text-[13px] truncate transition-colors {selectedGroup === group ? 'text-fg font-medium' : 'text-fg/52 hover:text-fg/80'}"
                 onclick={() => { selectedGroup = group; }}
               >
                 <span class="block truncate flex-1">{group}</span>
