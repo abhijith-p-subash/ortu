@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - On Windows and Linux Wayland the clipboard is only read when it changes. A
   copied image no longer keeps a CPU core busy.
-- Resuming a paused capture no longer records what was copied while paused.
+- On Windows and Linux Wayland, resuming a paused capture no longer records
+  what was copied while paused.
 
 ## [2.2.0] - 2026-12-06
 

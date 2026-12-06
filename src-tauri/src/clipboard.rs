@@ -76,19 +76,20 @@ fn store_image(db: &ClipboardDB, img: arboard::ImageData, hash: &str) -> Result<
     Ok(())
 }
 
-/// Captures an image from the clipboard when no text/files are present.
+/// Captures an image from the clipboard when no text/files are present. Returns
+/// false when it should be retried: unreadable, or it could not be stored.
 fn try_capture_image(app: &AppHandle, last_signature: &mut String, clipboard: &mut Clipboard) -> bool {
     let img = match clipboard.get_image() {
         Ok(i) => i,
         Err(_) => return false,
     };
     if img.bytes.is_empty() || img.bytes.len() > 40 * 1024 * 1024 {
-        return false;
+        return true; // rejected for good, don't read it again
     }
     let hash = sha256_hex(&img.bytes);
     let signature = format!("image:{}", hash);
     if signature == *last_signature {
-        return false;
+        return true;
     }
     if let Some(db) = app.try_state::<ClipboardDB>() {
         if store_image(db.inner(), img, &hash).is_ok() {
@@ -551,38 +552,35 @@ fn pasteboard_types() -> Vec<String> {
     types
 }
 
-/// Ticks that read the clipboard after each change: more than one so a clip
-/// still locked by its owner is retried.
-const READS_PER_CHANGE: u8 = 3;
-
 /// Decides whether a tick needs to read the clipboard at all. Reading is costly
-/// (an image is decoded and hashed every time), so only changes are read.
+/// (an image is decoded and hashed every time), so each change is read once.
 #[derive(Default)]
 struct ChangeGate {
     seen: Option<u64>,
-    reads_left: u8,
+    done: bool,
 }
 
 impl ChangeGate {
     /// `generation` changes with every copy; `None` means the platform cannot
     /// tell, so every tick has to read.
     fn should_read(&mut self, generation: Option<u64>) -> bool {
-        let Some(current) = generation else {
-            return true;
-        };
-        if self.seen != Some(current) {
-            self.seen = Some(current);
-            self.reads_left = READS_PER_CHANGE;
+        if generation.is_none() || generation != self.seen {
+            self.seen = generation;
+            self.done = false;
         }
-        let read = self.reads_left > 0;
-        self.reads_left = self.reads_left.saturating_sub(1);
-        read
+        !self.done
+    }
+
+    /// The current content was handled. Until then it is retried, e.g. while
+    /// another app still holds the clipboard.
+    fn done(&mut self) {
+        self.done = true;
     }
 
     /// Marks the current content as one that must never be read.
     fn skip(&mut self, generation: Option<u64>) {
         self.seen = generation;
-        self.reads_left = 0;
+        self.done = true;
     }
 }
 
@@ -638,6 +636,7 @@ pub fn start_listener(app: AppHandle) {
                     .try_state::<ClipboardDB>()
                     .and_then(|db| db.get_setting("skip_concealed_clips").ok().flatten());
                 if skip_private_enabled(setting.as_deref()) {
+                    gate.done();
                     continue;
                 }
             }
@@ -645,6 +644,7 @@ pub fn start_listener(app: AppHandle) {
             // 1. File selection (macOS) — handled before text so a Finder copy
             //    isn't mistaken for its text path representation.
             if try_capture_files(&app, &mut last_signature) {
+                gate.done();
                 continue;
             }
 
@@ -652,17 +652,21 @@ pub fn start_listener(app: AppHandle) {
             let text = match clipboard.get_text() {
                 Ok(t) if !t.trim().is_empty() => t,
                 _ => {
-                    try_capture_image(&app, &mut last_signature, &mut clipboard);
+                    if try_capture_image(&app, &mut last_signature, &mut clipboard) {
+                        gate.done();
+                    }
                     continue;
                 }
             };
             if text.len() > 50 * 1024 * 1024 {
+                gate.done();
                 continue;
             }
 
             let normalized = text.trim().to_string();
             let signature = format!("text:{}", normalized);
             if signature == last_signature {
+                gate.done();
                 continue;
             }
 
@@ -945,6 +949,7 @@ pub fn start_listener(app: AppHandle) {
                     .is_ok()
                 {
                     last_signature = signature;
+                    gate.done();
                     let _ = app.emit("clipboard-updated", ());
                 }
             }
@@ -1067,14 +1072,15 @@ mod private_marker_tests {
 
 #[cfg(test)]
 mod change_gate_tests {
-    use super::{ChangeGate, READS_PER_CHANGE};
+    use super::ChangeGate;
 
     #[test]
-    fn reads_a_change_a_few_times_then_goes_quiet() {
+    fn retries_a_change_until_it_is_read_then_goes_quiet() {
         let mut gate = ChangeGate::default();
-        for _ in 0..READS_PER_CHANGE {
-            assert!(gate.should_read(Some(1)));
+        for _ in 0..20 {
+            assert!(gate.should_read(Some(1)), "a locked clipboard must be retried");
         }
+        gate.done();
         assert!(!gate.should_read(Some(1)));
         assert!(gate.should_read(Some(2)));
     }
@@ -1082,9 +1088,9 @@ mod change_gate_tests {
     #[test]
     fn always_reads_when_changes_cannot_be_detected() {
         let mut gate = ChangeGate::default();
-        for _ in 0..10 {
-            assert!(gate.should_read(None));
-        }
+        gate.done();
+        assert!(gate.should_read(None));
+        assert!(gate.should_read(None));
     }
 
     #[test]
