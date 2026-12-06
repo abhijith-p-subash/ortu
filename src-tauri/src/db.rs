@@ -113,6 +113,11 @@ impl ClipboardDB {
             }
         };
 
+        Self::from_connection(conn)
+    }
+
+    /// Prepares the schema on an open connection.
+    fn from_connection(conn: Connection) -> Result<Self> {
         // Performance pragmas: WAL + relaxed sync, in-memory temp tables, an
         // 8 MB page cache, 256 MB memory-mapped I/O, and bounded WAL checkpoints.
         conn.execute_batch(
@@ -697,7 +702,7 @@ impl ClipboardDB {
                     stmt = conn.prepare(
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
-                         WHERE h.content_type = 'text' AND h.raw_content LIKE ?1
+                         WHERE h.content_type = 'text' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
                          LIMIT 100",
                     )?;
@@ -706,7 +711,7 @@ impl ClipboardDB {
                     stmt = conn.prepare(
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
-                         WHERE h.content_type = 'image' AND h.raw_content LIKE ?1
+                         WHERE h.content_type = 'image' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
                          LIMIT 100",
                     )?;
@@ -715,7 +720,7 @@ impl ClipboardDB {
                     stmt = conn.prepare(
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
-                         WHERE h.content_type = 'files' AND h.raw_content LIKE ?1
+                         WHERE h.content_type = 'files' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
                          LIMIT 100",
                     )?;
@@ -733,7 +738,7 @@ impl ClipboardDB {
                             OR h.raw_content LIKE 'http://%'
                             OR h.raw_content LIKE 'https://%'
                             OR h.raw_content LIKE 'ftp://%'
-                         ) AND h.raw_content LIKE ?1
+                         ) AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
                          LIMIT 100",
                     )?;
@@ -876,8 +881,9 @@ impl ClipboardDB {
                 .filter_map(|item| {
                     let group_text = item.groups.join(" ");
                     let combined = format!(
-                        "{} {} {}",
+                        "{} {} {} {}",
                         item.raw_content,
+                        item.description.clone().unwrap_or_default(),
                         item.category.clone().unwrap_or_default(),
                         group_text
                     );
@@ -1518,3 +1524,62 @@ impl ClipboardDB {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory_db() -> ClipboardDB {
+        ClipboardDB::from_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn labelled(db: &ClipboardDB, content_type: &str, content: &str, label: &str) -> i64 {
+        let id = db
+            .insert_auto_grouped_content(content_type, content.to_string(), vec![], false)
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE history SET description = ?1 WHERE id = ?2", params![label, id])
+            .unwrap();
+        id
+    }
+
+    fn found(db: &ClipboardDB, search: &str) -> Vec<i64> {
+        let items = db.get_history(Some(search.to_string())).unwrap();
+        items.into_iter().map(|item| item.id).collect()
+    }
+
+    fn contents(db: &ClipboardDB) -> Vec<String> {
+        let mut all: Vec<String> = db
+            .get_history(None)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.raw_content)
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn search_matches_the_description() {
+        let db = memory_db();
+        let id = labelled(&db, "text", "hunter2", "office router");
+        assert_eq!(found(&db, "router"), vec![id]);
+    }
+
+    #[test]
+    fn type_filters_search_the_description() {
+        let db = memory_db();
+        let text = labelled(&db, "text", "abc", "wanted note");
+        let image = labelled(&db, "image", "0f0f", "wanted shot");
+        let files = labelled(&db, "files", "[\"/tmp/a\"]", "wanted file");
+        assert_eq!(found(&db, "group:images wanted"), vec![image]);
+        assert_eq!(found(&db, "group:files wanted"), vec![files]);
+        assert_eq!(found(&db, "group:text wanted"), vec![text]);
+
+        let url = labelled(&db, "text", "https://example.com", "dashboard");
+        assert_eq!(found(&db, "group:url dashboard"), vec![url]);
+        assert_eq!(found(&db, "group:url example"), vec![url]);
+        assert!(found(&db, "group:url wanted").is_empty());
+    }
+}
