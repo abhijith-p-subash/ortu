@@ -120,6 +120,26 @@ documented in the **[Code Signing Policy](docs/CODE_SIGNING_POLICY.md)**.
 
 Global shortcuts are **rebindable** in Settings. Full reference: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**.
 
+### Command line
+
+| Command | Effect |
+|---------|--------|
+| `ortu` | Show the main window |
+| `ortu --popup` | Open or close the quick popup (starts Ortu if needed) |
+
+Wayland compositors do not let apps register global shortcuts, so bind the command in the compositor. For [niri](https://github.com/YaLTeR/niri):
+
+```kdl
+binds {
+    Alt+V { spawn "ortu" "--popup"; }
+}
+
+window-rule {
+    match app-id="^ortu$" title="^Ortu Quick Access$"
+    open-floating true
+}
+```
+
 ## Build from source
 
 ### Prerequisites

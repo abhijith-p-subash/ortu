@@ -138,10 +138,19 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
 
-    #[cfg(not(target_os = "windows"))]
+    // Registered first so a second launch hands over its arguments and exits
+    // before doing anything else.
+    #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if wants_popup(args) {
+                // Off the event thread: building a WebView from inside a window
+                // message handler can deadlock on Windows.
+                let app = app.clone();
+                thread::spawn(move || toggle_popup(&app));
+            } else {
+                show_main_window(app);
+            }
         }));
     }
 
@@ -200,8 +209,9 @@ pub fn run() {
 
             // ---------------- ARGUMENT CHECK (AUTOSTART VS MANUAL) ----------------
             let is_hidden = autostart::launched_hidden();
+            let open_popup = wants_popup(std::env::args());
 
-            if is_hidden {
+            if is_hidden || open_popup {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -335,6 +345,12 @@ pub fn run() {
             // Registers the startup entry and, crucially, repairs one that has
             // gone stale — see the `autostart` module docs.
             autostart::sync(app.handle());
+
+            // `ortu --popup` with no instance running: open it now that the
+            // state it reads is managed.
+            if open_popup {
+                toggle_popup(app.handle());
+            }
 
             startup_trace("setup: completed");
             Ok(())
@@ -614,6 +630,14 @@ fn current_titlebar_dark(app: &tauri::AppHandle) -> bool {
     app.try_state::<TitlebarDark>()
         .and_then(|s| s.0.lock().ok().map(|v| *v))
         .unwrap_or(true)
+}
+
+/// `ortu --popup` toggles the quick-access popup. This is how compositors without
+/// app-registered global shortcuts (niri and other Wayland ones) reach it.
+const POPUP_FLAG: &str = "--popup";
+
+fn wants_popup(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|arg| arg == POPUP_FLAG)
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
@@ -990,5 +1014,18 @@ mod popup_position_tests {
     fn treats_a_bogus_scale_factor_as_1x() {
         let placed = centered_in_work_area((0, 0), (1920, 1080), (550, 450), 0.0, 1.0);
         assert_eq!(placed, (685, 315));
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::wants_popup;
+
+    #[test]
+    fn only_the_popup_flag_asks_for_the_popup() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert!(wants_popup(args(&["ortu", "--popup"])));
+        assert!(!wants_popup(args(&["ortu"])));
+        assert!(!wants_popup(args(&["ortu", "--hidden"])));
     }
 }
