@@ -4,10 +4,7 @@
 > It is not the official project and its author does not maintain or support it.
 > For the original app, go to the upstream repository.
 >
-> What differs here: Wayland support, `ortu --popup`, search by description,
-> `Ctrl+J` / `Ctrl+K`, history kept across reboots, a copy-only option and a Linux
-> `curl` installer. Details in the [changelog](CHANGELOG.md). Builds and updates
-> come from this fork, signed with its own key.
+> See [what differs from upstream](#differences-from-upstream).
 
 <div align="center">
 
@@ -38,6 +35,28 @@ Ortu remembers what you copy so you can paste it again later — instantly, from
 It captures **text, images, and files**, auto-organizes clips into groups, masks detected secrets, and ships a power-user **paste stack** for pasting several items in sequence across apps.
 
 > Local-first by design: no account, no telemetry, no cloud sync. Your clipboard stays on your device.
+
+## Differences from upstream
+
+Based on upstream commit
+[`d613139`](https://github.com/abhijith-p-subash/ortu/commit/d613139).
+
+| Area | Upstream | This fork |
+| --- | --- | --- |
+| Wayland | No native support | Capture, and paste through `wtype` |
+| Pasting text on Linux | `Ctrl+V` | `Shift+Insert`, which also works in terminals |
+| Opening the popup | Global shortcut | Also `ortu --popup`, for compositor keybindings |
+| Single instance on Windows | Disabled | Enabled |
+| Searching descriptions | Missed by fuzzy matching and type filters | Matched everywhere |
+| Popup navigation | Arrow keys | Also `Ctrl+J` / `Ctrl+K` |
+| History across reboots | Cleared by default | Kept by default |
+| Selecting an entry | Pastes it | Pastes it, or only copies it (setting) |
+| Confidential copies | Skipped on macOS | Skipped on macOS, Windows and Wayland |
+| Linux install | Packages | Also a `curl` installer; `libxdo` not needed |
+| Coming from CopyQ | — | [Migration guide](docs/MIGRATING_FROM_COPYQ.md) |
+| Builds and updates | Upstream releases | This fork's releases, signed with its own key |
+
+Version by version details are in the [changelog](CHANGELOG.md).
 
 ## Features
 
