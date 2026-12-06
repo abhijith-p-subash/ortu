@@ -1631,4 +1631,26 @@ mod tests {
         assert!(db.get_blob("hash-1").is_err());
         assert_eq!(contents(&db), ["newer"]);
     }
+
+    /// The shape written by scripts/copyq-to-ortu.js.
+    #[test]
+    fn imports_a_copyq_export_with_its_label_and_group() {
+        let db = memory_db();
+        db.restore_from_json(
+            r#"{"history": [{"id": 0, "content_type": "text", "raw_content": "ssh deploy@example", "category": null, "groups": ["Work"], "is_permanent": false, "created_at": "2026-12-06 21:43:53", "description": "deploy server infra", "is_manual": false, "is_sensitive": false}], "groups": [{"id": 0, "name": "Work", "is_system": false}], "exported_at": "2026-12-06 21:43:55"}"#,
+            "merge",
+        )
+        .unwrap();
+
+        let items = db.get_history(Some("deploy server".to_string())).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].raw_content, "ssh deploy@example");
+        assert_eq!(items[0].groups, ["Work"]);
+
+        // Grouped entries are not rotated out by the max-items limit.
+        db.set_setting("retention_max_items", "1").unwrap();
+        db.insert_item("a".to_string(), None).unwrap();
+        db.insert_item("b".to_string(), None).unwrap();
+        assert_eq!(contents(&db), ["b", "ssh deploy@example"]);
+    }
 }

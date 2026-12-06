@@ -10,6 +10,7 @@ manager built with Tauri (Rust) and SvelteKit.
 | [Features](FEATURES.md) | Full feature reference |
 | [Architecture](ARCHITECTURE.md) | High-level design, processes, data flow |
 | [Configuration](CONFIGURATION.md) | Settings, retention modes, storage locations |
+| [Migrating from CopyQ](MIGRATING_FROM_COPYQ.md) | Export your CopyQ items and import them into Ortu |
 | [Shortcuts](SHORTCUTS.md) | All keyboard shortcuts (global & in-app) |
 | [Development](DEVELOPMENT.md) | Getting set up, project structure, conventions |
 | [Build & Release](BUILD_AND_RELEASE.md) | Building installers and publishing releases |

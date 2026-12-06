@@ -103,6 +103,8 @@ curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.
 
 Installs `~/.local/bin/ortu` and lists any missing dependency. Run it again to update.
 
+Coming from CopyQ? See **[Migrating from CopyQ](docs/MIGRATING_FROM_COPYQ.md)**.
+
 ### macOS Gatekeeper note (unsigned builds)
 
 If macOS reports the app is "damaged", clear the quarantine attribute:
