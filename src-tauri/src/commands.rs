@@ -257,9 +257,9 @@ pub fn transform_content(content: String, transform: String) -> Result<String, S
 }
 
 #[tauri::command]
-pub async fn paste_item(_app: AppHandle) -> Result<(), String> {
+pub async fn paste_item(app: AppHandle) -> Result<(), String> {
     tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-    send_paste_shortcut()
+    send_paste_shortcut(&app)
 }
 
 /// Force-releases every modifier key. When a synthetic copy/paste is triggered
@@ -325,15 +325,17 @@ fn mirror_clipboard_to_primary() -> bool {
 /// Shift+Insert reaches terminals and GUI apps alike. Without text in PRIMARY a
 /// terminal would paste something stale, so fall back to Ctrl+V.
 #[cfg(target_os = "linux")]
-fn linux_paste_chord(text_in_primary: bool) -> (&'static str, &'static str) {
-    if text_in_primary {
+fn linux_paste_chord(text_in_primary: bool, setting: Option<&str>) -> (&'static str, &'static str) {
+    // `linux_paste_shortcut`: Shift+Insert unless the user asked for Ctrl+V.
+    if text_in_primary && setting != Some("ctrl-v") {
         ("shift", "Insert")
     } else {
         ("ctrl", "v")
     }
 }
 
-fn send_paste_shortcut() -> Result<(), String> {
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn send_paste_shortcut(app: &AppHandle) -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
     #[cfg(target_os = "macos")]
@@ -342,7 +344,13 @@ fn send_paste_shortcut() -> Result<(), String> {
     log::info!("Sending paste shortcut");
 
     #[cfg(target_os = "linux")]
-    let (modifier, key) = linux_paste_chord(mirror_clipboard_to_primary());
+    let (modifier, key) = {
+        let setting = app
+            .state::<ClipboardDB>()
+            .get_setting("linux_paste_shortcut")
+            .map_err(|e| e.to_string())?;
+        linux_paste_chord(mirror_clipboard_to_primary(), setting.as_deref())
+    };
 
     #[cfg(target_os = "linux")]
     if is_wayland_session() {
@@ -853,7 +861,7 @@ pub async fn paste_next_from_stack(app: AppHandle) -> Result<bool, String> {
     copy_item_to_clipboard(app.clone(), id)?;
     let _ = app.emit("stack-updated", ());
     tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    send_paste_shortcut()?;
+    send_paste_shortcut(&app)?;
     Ok(true)
 }
 
@@ -898,9 +906,9 @@ pub fn get_file_thumbnail(path: String) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn copy_item_and_paste(app: AppHandle, id: i64) -> Result<(), String> {
-    copy_item_to_clipboard(app, id)?;
+    copy_item_to_clipboard(app.clone(), id)?;
     tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    send_paste_shortcut()
+    send_paste_shortcut(&app)
 }
 
 /// `paste_on_select` setting: on unless explicitly turned off.
@@ -937,13 +945,13 @@ pub async fn copy_item_and_paste_from_popup(app: AppHandle, id: i64) -> Result<(
         tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
         activate_popup_target_macos(target_bundle.as_deref())?;
         tokio::time::sleep(tokio::time::Duration::from_millis(450)).await;
-        return send_paste_shortcut();
+        return send_paste_shortcut(&app);
     }
 
     #[cfg(not(target_os = "macos"))]
     {
         tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-        return send_paste_shortcut();
+        return send_paste_shortcut(&app);
     }
 }
 
@@ -1029,8 +1037,13 @@ mod snippet_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_pastes_text_with_shift_insert_and_the_rest_with_ctrl_v() {
-        assert_eq!(super::linux_paste_chord(true), ("shift", "Insert"));
-        assert_eq!(super::linux_paste_chord(false), ("ctrl", "v"));
+        assert_eq!(super::linux_paste_chord(true, None), ("shift", "Insert"));
+        assert_eq!(super::linux_paste_chord(false, None), ("ctrl", "v"));
+        assert_eq!(super::linux_paste_chord(true, Some("ctrl-v")), ("ctrl", "v"));
+        assert_eq!(
+            super::linux_paste_chord(true, Some("shift-insert")),
+            ("shift", "Insert")
+        );
     }
 
     #[test]

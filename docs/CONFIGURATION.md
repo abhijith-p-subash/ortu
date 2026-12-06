@@ -10,6 +10,7 @@ SQLite database — there are no external config files to edit by hand.
 |--------------|----------------|--------|---------|
 | Theme | _(stored client-side)_ | `system` \| `light` \| `dark` | `dark` |
 | Paste automatically from the popup | `paste_on_select` | `0` \| `1` | unset = on |
+| Paste shortcut for text (Linux) | `linux_paste_shortcut` | `shift-insert` \| `ctrl-v` | unset = `shift-insert` |
 | Auto-mask detected secrets | `auto_mask_secrets` | `0` \| `1` | `0` (off) |
 | Skip content marked confidential | `skip_concealed_clips` | `0` \| `1` | unset = on |
 | Pause capture (header pill) | `capture_paused` | `0` \| `1` | `0` (capturing) |

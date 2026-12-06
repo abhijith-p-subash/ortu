@@ -23,6 +23,25 @@
 
   // ── Popup: paste after selecting ───────────────────────
   // Unset counts as on, matching the backend default.
+  // ── Linux: key chord used to paste text ──
+  const PASTE_SHORTCUTS = [
+    { value: "shift-insert", label: "Shift+Insert" },
+    { value: "ctrl-v", label: "Ctrl+V" },
+  ];
+  let pasteShortcut = $state("shift-insert");
+  async function loadPasteShortcut() {
+    try {
+      const v = (await invoke("get_setting", { key: "linux_paste_shortcut" })) as string | null;
+      pasteShortcut = v === "ctrl-v" ? v : "shift-insert";
+    } catch { /* default Shift+Insert */ }
+  }
+  async function selectPasteShortcut(value: string) {
+    pasteShortcut = value;
+    try {
+      await invoke("set_setting", { key: "linux_paste_shortcut", value });
+    } catch { showToast("Failed to save setting", "error"); }
+  }
+
   let pasteOnSelect = $state(true);
   async function loadPasteOnSelect() {
     try {
@@ -144,7 +163,7 @@
     currentTheme = getStoredTheme();
     (async () => {
       try { currentPlatform = await platform(); } catch { /* keep default */ }
-      await Promise.all([loadPasteOnSelect(), loadAutoMask(), loadSkipConcealed(), loadRetention(), loadShortcuts()]);
+      await Promise.all([loadPasteOnSelect(), loadPasteShortcut(), loadAutoMask(), loadSkipConcealed(), loadRetention(), loadShortcuts()]);
     })();
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
@@ -205,6 +224,25 @@
             <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {pasteOnSelect ? 'translate-x-[16px]' : ''}"></span>
           </button>
         </div>
+        {#if currentPlatform === "linux"}
+          <div class="flex items-start justify-between gap-4 p-3.5 bg-surface rounded-xl border border-overlay/[0.08]">
+            <div class="min-w-0">
+              <div class="text-[13px] font-medium text-fg/80">Paste shortcut</div>
+              <p class="text-[11px] text-fg/45 mt-0.5 leading-relaxed">Keys sent to paste text. Shift+Insert also works in terminals; choose Ctrl+V for apps that ignore it.</p>
+            </div>
+            <div role="radiogroup" aria-label="Paste shortcut" class="flex shrink-0 rounded-xl bg-overlay/[0.06] border border-overlay/[0.1] p-0.5">
+              {#each PASTE_SHORTCUTS as opt}
+                <button
+                  role="radio"
+                  aria-checked={pasteShortcut === opt.value}
+                  onclick={() => selectPasteShortcut(opt.value)}
+                  class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors
+                    {pasteShortcut === opt.value ? 'bg-[#FF8A3D] text-black' : 'text-fg/60 hover:text-fg/90'}"
+                >{opt.label}</button>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </section>
 
       <!-- Privacy -->

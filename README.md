@@ -44,7 +44,7 @@ Based on upstream commit
 | Area | Upstream | This fork |
 | --- | --- | --- |
 | Wayland | No native support | Capture, and paste through `wtype` |
-| Pasting text on Linux | `Ctrl+V` | `Shift+Insert`, which also works in terminals |
+| Pasting text on Linux | `Ctrl+V` | `Shift+Insert`, which also works in terminals; `Ctrl+V` selectable |
 | Opening the popup | Global shortcut | Also `ortu --popup`, for compositor keybindings |
 | Single instance on Windows | Disabled | Enabled |
 | Searching descriptions | Missed by fuzzy matching and type filters | Matched everywhere |
