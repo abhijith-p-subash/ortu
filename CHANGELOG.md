@@ -23,6 +23,7 @@ First release of this fork.
 - Wayland support for capture, copy and paste (needs `wtype`).
 - `ortu --popup` toggles the quick popup.
 - `Ctrl+J` / `Ctrl+K` move the selection.
+- Setting to paste automatically from the popup or only copy.
 - **Copies marked confidential are skipped (macOS)** — password managers such
   as 1Password, Bitwarden, KeePassXC, Strongbox and Enpass flag copied passwords
   as confidential using the [nspasteboard.org](https://nspasteboard.org)

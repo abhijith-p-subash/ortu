@@ -857,6 +857,11 @@ pub async fn copy_item_and_paste(app: AppHandle, id: i64) -> Result<(), String> 
     send_paste_shortcut()
 }
 
+/// `paste_on_select` setting: on unless explicitly turned off.
+fn paste_on_select_enabled(setting: Option<&str>) -> bool {
+    setting != Some("0")
+}
+
 #[tauri::command]
 pub async fn copy_item_and_paste_from_popup(app: AppHandle, id: i64) -> Result<(), String> {
     log::info!("Popup paste requested for item {}", id);
@@ -868,6 +873,14 @@ pub async fn copy_item_and_paste_from_popup(app: AppHandle, id: i64) -> Result<(
 
     copy_item_to_clipboard(app.clone(), id)?;
     log::info!("Clipboard payload restored for item {}", id);
+
+    let setting = app
+        .state::<ClipboardDB>()
+        .get_setting("paste_on_select")
+        .map_err(|e| e.to_string())?;
+    if !paste_on_select_enabled(setting.as_deref()) {
+        return Ok(());
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -962,5 +975,12 @@ mod snippet_tests {
     fn wtype_args_press_ctrl_tap_key_and_release_ctrl() {
         assert_eq!(super::wtype_args("v"), ["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
         assert_eq!(super::wtype_args("c"), ["-M", "ctrl", "-k", "c", "-m", "ctrl"]);
+    }
+
+    #[test]
+    fn the_popup_pastes_unless_the_setting_turns_it_off() {
+        assert!(super::paste_on_select_enabled(None));
+        assert!(super::paste_on_select_enabled(Some("1")));
+        assert!(!super::paste_on_select_enabled(Some("0")));
     }
 }
