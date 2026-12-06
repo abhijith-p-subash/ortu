@@ -10,6 +10,7 @@ SQLite database — there are no external config files to edit by hand.
 |--------------|----------------|--------|---------|
 | Theme | _(stored client-side)_ | `system` \| `light` \| `dark` | `dark` |
 | Accent color | _(stored client-side)_ | `#rrggbb` | `#ff8a3d` |
+| Start at login | `launch_at_login` | `0` \| `1` | unset = on |
 | Paste automatically from the popup | `paste_on_select` | `0` \| `1` | unset = on |
 | Paste shortcut for text (Linux) | `linux_paste_shortcut` | `shift-insert` \| `ctrl-v` | unset = `shift-insert` |
 | Auto-mask detected secrets | `auto_mask_secrets` | `0` \| `1` | `0` (off) |
@@ -92,7 +93,8 @@ sensitive if your history contains secrets.
 
 ## Autostart & updates
 
-- **Autostart on login** is enabled by the app on first run.
+- **Autostart on login** is enabled by the app on first run. Turn it off with
+  **Start at login** in Settings.
 - **Update notices** check GitHub Releases via the Tauri updater plugin and show
   a banner when a newer version exists; the download and install happen in your
   browser and the platform installer, not inside Ortu. The update endpoint and

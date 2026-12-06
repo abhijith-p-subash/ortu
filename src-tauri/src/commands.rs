@@ -749,7 +749,11 @@ pub fn get_setting(app: AppHandle, key: String) -> Result<Option<String>, String
 #[tauri::command]
 pub fn set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    db.set_setting(&key, &value).map_err(|e| e.to_string())
+    db.set_setting(&key, &value).map_err(|e| e.to_string())?;
+    if key == crate::autostart::SETTING {
+        crate::autostart::sync(&app);
+    }
+    Ok(())
 }
 
 // ── Paste stack (multi-paste queue) ─────────────────────────────────────────

@@ -43,6 +43,20 @@
     } catch { showToast("Failed to save setting", "error"); }
   }
 
+  let launchAtLogin = $state(true);
+  async function loadLaunchAtLogin() {
+    try {
+      const v = (await invoke("get_setting", { key: "launch_at_login" })) as string | null;
+      launchAtLogin = v !== "0";
+    } catch { /* default on */ }
+  }
+  async function toggleLaunchAtLogin() {
+    launchAtLogin = !launchAtLogin;
+    try {
+      await invoke("set_setting", { key: "launch_at_login", value: launchAtLogin ? "1" : "0" });
+    } catch { showToast("Failed to save setting", "error"); }
+  }
+
   let currentAccent = $state(getStoredAccent());
   function selectAccent(value: string) {
     setAccent(value);
@@ -170,7 +184,7 @@
     currentTheme = getStoredTheme();
     (async () => {
       try { currentPlatform = await platform(); } catch { /* keep default */ }
-      await Promise.all([loadPasteOnSelect(), loadPasteShortcut(), loadAutoMask(), loadSkipConcealed(), loadRetention(), loadShortcuts()]);
+      await Promise.all([loadLaunchAtLogin(), loadPasteOnSelect(), loadPasteShortcut(), loadAutoMask(), loadSkipConcealed(), loadRetention(), loadShortcuts()]);
     })();
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
@@ -193,6 +207,26 @@
   <!-- ── Body ─────────────────────────────────────────── -->
   <div class="flex-1 overflow-y-auto custom-scrollbar">
     <div class="max-w-2xl mx-auto p-5 space-y-6">
+
+      <!-- Startup -->
+      <section class="space-y-3">
+        <div class="text-[9px] font-semibold uppercase tracking-[0.1em] text-fg/30">Startup</div>
+        <div class="flex items-start justify-between gap-4 p-3.5 bg-surface rounded-xl border border-overlay/[0.08]">
+          <div class="min-w-0">
+            <div class="text-[13px] font-medium text-fg/80">Start at login</div>
+            <p class="text-[11px] text-fg/45 mt-0.5 leading-relaxed">Open Ortu in the tray when you sign in.</p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={launchAtLogin}
+            aria-label="Toggle start at login"
+            onclick={toggleLaunchAtLogin}
+            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {launchAtLogin ? 'bg-accent' : 'bg-overlay/[0.18]'}"
+          >
+            <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {launchAtLogin ? 'translate-x-[16px]' : ''}"></span>
+          </button>
+        </div>
+      </section>
 
       <!-- Appearance -->
       <section class="space-y-3">

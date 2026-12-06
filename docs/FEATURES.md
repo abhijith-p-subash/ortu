@@ -100,7 +100,8 @@ Pinned items and items in a user group are **always** kept. See
 ## System integration
 
 - **Global hotkeys** — open popup, copy-to-stack, paste-next; all rebindable.
-- **Auto-start on login.**
+- **Auto-start on login.** On by default; **Start at login** in Settings removes
+  the startup entry.
 - **Tray icon** with show/quit.
 - **Update notices** in both windows when a new GitHub release lands, linking to
   the installer for your platform.

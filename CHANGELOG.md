@@ -25,6 +25,7 @@ First release of this fork.
 - Wayland support for capture, copy and paste (needs `wtype`).
 - `ortu --popup` toggles the quick popup.
 - Selectable accent color.
+- Setting to turn off starting at login.
 - Images filter in the sidebar.
 - Copies marked confidential are now skipped on Windows and Linux (Wayland) too.
 - `Ctrl+J` / `Ctrl+K` move the selection.

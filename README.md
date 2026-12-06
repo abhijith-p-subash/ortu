@@ -54,6 +54,7 @@ Based on upstream commit
 | Selecting an entry | Pastes it | Pastes it, or only copies it (setting) |
 | Confidential copies | Skipped on macOS | Skipped on macOS, Windows and Wayland |
 | Linux install | Packages | Also a `curl` installer; `libxdo` not needed |
+| Start at login | Always | Can be turned off in Settings, which removes the startup entry |
 | Accent color | Orange | Selectable |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
@@ -141,6 +142,9 @@ open "/Applications/Ortu.app"
 ```
 
 This is expected for binaries that aren't notarized with an Apple Developer account. See [docs/PRIVACY_AND_SECURITY.md](docs/PRIVACY_AND_SECURITY.md#distribution--signing).
+
+To paste into other apps, Ortu also needs Accessibility permission: **System
+Settings → Privacy & Security → Accessibility** → enable Ortu.
 
 ### Windows SmartScreen note
 
