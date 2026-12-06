@@ -16,9 +16,9 @@ fn scores_are_sensitive(scores: &HashMap<String, f32>) -> bool {
     SENSITIVE_GROUPS.iter().any(|g| scores.contains_key(*g))
 }
 
-/// Pasteboard types an app adds to say "don't record this" (nspasteboard.org
-/// conventions, plus legacy markers still written by password managers and
-/// text expanders).
+/// Clipboard types an app adds to say "don't record this": nspasteboard.org
+/// conventions and legacy markers on macOS, the KDE hint on Linux (also set by
+/// `wl-copy --sensitive`) and the Windows opt-out formats.
 const PRIVATE_PASTEBOARD_TYPES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
     "org.nspasteboard.TransientType",
@@ -27,6 +27,11 @@ const PRIVATE_PASTEBOARD_TYPES: &[&str] = &[
     "de.petermaurer.TransientPasteboardType",
     "com.typeit4me.clipping",
     "Pasteboard generator type",
+    "x-kde-passwordManagerHint",
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+    // Only reported by `pasteboard_types` when its value is 0 (opted out).
+    "CanIncludeInClipboardHistory",
 ];
 
 fn has_private_marker(types: &[String]) -> bool {
@@ -506,9 +511,44 @@ unsafe fn types_on(pb: *mut objc::runtime::Object) -> Vec<String> {
     out
 }
 
-#[cfg(not(target_os = "macos"))]
+/// MIME types offered by the current Wayland selection. Empty on X11.
+#[cfg(target_os = "linux")]
 fn pasteboard_types() -> Vec<String> {
-    Vec::new()
+    use wl_clipboard_rs::paste::{get_mime_types, ClipboardType, Seat};
+
+    get_mime_types(ClipboardType::Regular, Seat::Unspecified)
+        .map(|types| types.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// The privacy formats present on the Windows clipboard.
+#[cfg(target_os = "windows")]
+fn pasteboard_types() -> Vec<String> {
+    use clipboard_win::{is_format_avail, raw, register_format, Clipboard};
+
+    let present = |name: &str| register_format(name).filter(|f| is_format_avail(f.get()));
+
+    let mut types: Vec<String> = [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+    ]
+    .into_iter()
+    .filter(|name| present(name).is_some())
+    .map(str::to_string)
+    .collect();
+
+    // This one carries a DWORD: only 0 asks to be left out of histories.
+    let history = "CanIncludeInClipboardHistory";
+    if let Some(format) = present(history) {
+        let mut value = Vec::new();
+        let read = Clipboard::new_attempts(5)
+            .and_then(|_open| raw::get_vec(format.get(), &mut value));
+        // Unreadable counts as opted out: better to miss a clip than keep a secret.
+        if read.is_err() || value.iter().take(4).all(|byte| *byte == 0) {
+            types.push(history.to_string());
+        }
+    }
+    types
 }
 
 pub fn start_listener(app: AppHandle) {
@@ -901,6 +941,22 @@ mod private_marker_tests {
             let pb = types(&["public.utf8-plain-text", "NSStringPboardType", marker]);
             assert!(
                 has_private_marker(&pb),
+                "{marker} should mark the clip private"
+            );
+        }
+    }
+
+    #[test]
+    fn skips_clips_marked_private_on_linux_and_windows() {
+        let markers = [
+            "x-kde-passwordManagerHint",
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "Clipboard Viewer Ignore",
+            "CanIncludeInClipboardHistory",
+        ];
+        for marker in markers {
+            assert!(
+                has_private_marker(&types(&["text/plain", marker])),
                 "{marker} should mark the clip private"
             );
         }

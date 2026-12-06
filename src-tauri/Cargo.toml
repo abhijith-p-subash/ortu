@@ -74,6 +74,10 @@ getrandom = "0.2"
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
 
+# Both are already in the tree through arboard; used to read privacy markers.
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = "0.9"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.25"
 objc = "0.2"
@@ -82,5 +86,6 @@ objc = "0.2"
 # Reads back the HKCU Run entry so a stale autostart path can be detected.
 # Already in the tree via tauri-plugin-autostart, so this costs no build time.
 winreg = "0.55"
+clipboard-win = "5.4"
 raw-window-handle = "0.6"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }

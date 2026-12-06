@@ -10,6 +10,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "chrono",
+ "clipboard-win",
  "cocoa",
  "enigo",
  "getrandom 0.2.16",
@@ -39,6 +40,7 @@ dependencies = [
  "urlencoding",
  "windows 0.61.3",
  "winreg 0.55.0",
+ "wl-clipboard-rs",
 ]
 
 [[package]]

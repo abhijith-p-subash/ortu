@@ -23,6 +23,7 @@ First release of this fork.
 ### Added
 - Wayland support for capture, copy and paste (needs `wtype`).
 - `ortu --popup` toggles the quick popup.
+- Copies marked confidential are now skipped on Windows and Linux (Wayland) too.
 - `Ctrl+J` / `Ctrl+K` move the selection.
 - Setting to paste automatically from the popup or only copy.
 - On Linux, text is pasted with `Shift+Insert`, which also works in terminals.
