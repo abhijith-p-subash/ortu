@@ -275,6 +275,33 @@ fn release_held_modifiers(enigo: &mut enigo::Enigo) {
     let _ = enigo.key(Key::Meta, Direction::Release);
 }
 
+/// Wayland compositors do not accept X11 synthetic input, so `enigo` cannot
+/// reach native Wayland windows there. `wtype` goes through the compositor's
+/// virtual-keyboard protocol instead.
+#[cfg(target_os = "linux")]
+fn is_wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn wtype_args(key: &str) -> [&str; 6] {
+    ["-M", "ctrl", "-k", key, "-m", "ctrl"]
+}
+
+#[cfg(target_os = "linux")]
+fn send_ctrl_with_wtype(key: &str) -> Result<(), String> {
+    let status = std::process::Command::new("wtype")
+        .args(wtype_args(key))
+        .status()
+        .map_err(|e| format!("Could not run wtype (is it installed?): {e}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("wtype failed ({status})"))
+    }
+}
+
 fn send_paste_shortcut() -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
@@ -282,6 +309,11 @@ fn send_paste_shortcut() -> Result<(), String> {
     ensure_macos_accessibility_permission()?;
 
     log::info!("Sending paste shortcut");
+
+    #[cfg(target_os = "linux")]
+    if is_wayland_session() {
+        return send_ctrl_with_wtype("v");
+    }
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
 
@@ -316,6 +348,11 @@ fn send_copy_shortcut() -> Result<(), String> {
     ensure_macos_accessibility_permission()?;
 
     log::info!("Sending copy shortcut");
+
+    #[cfg(target_os = "linux")]
+    if is_wayland_session() {
+        return send_ctrl_with_wtype("c");
+    }
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
 
@@ -918,5 +955,12 @@ mod snippet_tests {
         let uuid = out.split("id=").nth(1).unwrap().split(' ').next().unwrap();
         assert_eq!(uuid.len(), 36, "uuid len: {uuid}");
         assert_eq!(uuid.as_bytes()[14], b'4', "uuid v4: {uuid}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wtype_args_press_ctrl_tap_key_and_release_ctrl() {
+        assert_eq!(super::wtype_args("v"), ["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+        assert_eq!(super::wtype_args("c"), ["-M", "ctrl", "-k", "c", "-m", "ctrl"]);
     }
 }

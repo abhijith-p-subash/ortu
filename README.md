@@ -129,7 +129,8 @@ Global shortcuts are **rebindable** in Settings. Full reference: **[docs/SHORTCU
 - Platform dependencies:
   - **macOS:** Xcode Command Line Tools
   - **Windows:** WebView2 Runtime + MSVC build tools
-  - **Linux:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`
+  - **Linux:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libxdo-dev`
+  - **Linux on Wayland (runtime):** `wtype`, used to send the paste and copy shortcuts
 
 ### Run in development
 
