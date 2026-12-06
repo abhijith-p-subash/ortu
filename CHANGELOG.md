@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setting to hide entries that are in your groups from the history and its
   search. Group and type filters are unaffected.
 
+### Fixed
+- Groups with spaces in their name can be opened and searched.
+
 ## [2.2.1] - 2026-12-06
 
 ### Fixed

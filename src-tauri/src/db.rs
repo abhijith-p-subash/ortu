@@ -708,6 +708,22 @@ impl ClipboardDB {
         Ok(item_id)
     }
 
+    /// Splits "<group> <search>". Group names may contain spaces, so the longest
+    /// existing name wins; otherwise the first word is the filter.
+    fn split_group_filter<'a>(conn: &Connection, filter: &'a str) -> Result<(String, &'a str)> {
+        let mut stmt = conn.prepare("SELECT name FROM groups ORDER BY length(name) DESC")?;
+        for name in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            let name = name?;
+            match filter.strip_prefix(&name) {
+                Some("") => return Ok((name, "")),
+                Some(rest) if rest.starts_with(' ') => return Ok((name, &rest[1..])),
+                _ => {}
+            }
+        }
+        let (name, term) = filter.split_once(' ').unwrap_or((filter, ""));
+        Ok((name.to_string(), term))
+    }
+
     /// History as the user sees it: with `hide_grouped_entries` on, anything in
     /// one of their groups is left out unless a group or type filter is used.
     pub fn get_history(&self, search: Option<String>) -> Result<Vec<ClipboardItem>> {
@@ -737,12 +753,10 @@ impl ClipboardDB {
 
         if let Some(s) = search {
             if s.starts_with("group:") || s.starts_with("category:") {
-                let parts: Vec<&str> = s.splitn(2, ' ').collect();
-                let group_name = parts[0]
+                let filter = s
                     .trim_start_matches("group:")
-                    .trim_start_matches("category:")
-                    .to_string();
-                let search_term = if parts.len() > 1 { parts[1] } else { "" };
+                    .trim_start_matches("category:");
+                let (group_name, search_term) = Self::split_group_filter(&conn, filter)?;
                 let search_pattern = format!("%{}%", search_term);
 
                 if group_name.eq_ignore_ascii_case("text") {
@@ -1623,6 +1637,27 @@ mod tests {
         assert_eq!(listed(&db, Some("category:Text")), [loose, grouped, classified]);
         // The sidebar still needs everything to count each group.
         assert_eq!(db.query_history(None, false).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_type_filter_only_searches_that_type() {
+        let db = memory_db();
+        let text = labelled(&db, "text", "deploy notes", "");
+        let files = labelled(&db, "files", "/tmp/deploy.log", "");
+        assert_eq!(listed(&db, Some("category:Text deploy")), [text]);
+        assert_eq!(listed(&db, Some("category:Files deploy")), [files]);
+    }
+
+    #[test]
+    fn groups_with_spaces_in_their_name_can_be_opened_and_searched() {
+        let db = memory_db();
+        let (_, grouped, _) = with_a_group(&db);
+        db.add_to_group(grouped, "Work Servers".to_string()).unwrap();
+        assert_eq!(listed(&db, Some("category:Work Servers")), [grouped]);
+        assert_eq!(listed(&db, Some("category:Work Servers deploy")), [grouped]);
+        assert_eq!(listed(&db, Some("category:Work Servers nothing")), Vec::<i64>::new());
+        // A shorter group name that is a prefix of it still works on its own.
+        assert_eq!(listed(&db, Some("category:Work deploy")), [grouped]);
     }
 
     #[test]
