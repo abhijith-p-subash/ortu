@@ -179,12 +179,12 @@
       if (showGroupSelector !== null) { showGroupSelector = null; }
       else if (currentCategory) { currentCategory = null; }
       else { hoverPreview = null; invoke("close_window", { label: "popup" }); }
-    } else if (e.key === "ArrowDown") {
+    } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
       e.preventDefault();
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex + 1) % (total || 1);
       scrollIntoView();
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
       e.preventDefault();
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex - 1 + (total || 1)) % (total || 1);

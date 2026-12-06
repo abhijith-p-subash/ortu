@@ -33,7 +33,7 @@ Bindings are validated as Tauri accelerator strings (e.g.
 
 | Action | macOS | Win/Linux |
 |--------|-------|-----------|
-| Move selection | `↑` / `↓` | `↑` / `↓` |
+| Move selection | `↑` / `↓` or `⌃K` / `⌃J` | `↑` / `↓` or `Ctrl+K` / `Ctrl+J` |
 | Copy selected item | `Enter` / click | `Enter` / click |
 | Quick copy by position | `⌘1`–`⌘9` | `Ctrl+1`–`Ctrl+9` |
 | Delete item | `Del` / `⌘⌫` | `Del` / `Ctrl+Backspace` |

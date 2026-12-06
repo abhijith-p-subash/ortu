@@ -673,11 +673,11 @@
     }
 
     if (e.key === "Escape") invoke("close_window");
-    else if (e.key === "ArrowDown") {
+    else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
       e.preventDefault();
       selectedIndex = (selectedIndex + 1) % (displayHistory.length || 1);
       scrollIntoView();
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
       e.preventDefault();
       selectedIndex = (selectedIndex - 1 + (displayHistory.length || 1)) % (displayHistory.length || 1);
       scrollIntoView();
