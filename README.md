@@ -50,11 +50,15 @@ Based on upstream commit
 | Searching descriptions | Missed by fuzzy matching and type filters | Matched everywhere |
 | Popup navigation | Arrow keys | Also `Ctrl+J` / `Ctrl+K` |
 | History across reboots | Cleared by default | Kept by default |
+| Max items limit | Applied at startup, hourly and on change | Also on every capture |
 | Selecting an entry | Pastes it | Pastes it, or only copies it (setting) |
 | Confidential copies | Skipped on macOS | Skipped on macOS, Windows and Wayland |
 | Linux install | Packages | Also a `curl` installer; `libxdo` not needed |
 | Accent color | Orange | Selectable |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
+| Popup on Linux Wayland | Could render see-through | Opaque window |
+| Saving an image | Image and entry saved separately | Saved together |
+| Sidebar labels | Centred | Aligned with their icons |
 | Coming from CopyQ | — | [Migration guide](docs/MIGRATING_FROM_COPYQ.md) |
 | Builds and updates | Upstream releases | This fork's releases, signed with its own key |
 
