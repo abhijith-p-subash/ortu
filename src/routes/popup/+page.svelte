@@ -368,12 +368,12 @@
 
   <!-- ── Paste stack banner ───────────────────────── -->
   {#if stackCount > 0}
-    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-[#FF8A3D]/[0.08] border-b border-[#FF8A3D]/[0.15] shrink-0">
-      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[#FF8A3D] shrink-0"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-accent/[0.08] border-b border-accent/[0.15] shrink-0">
+      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-accent shrink-0"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
       <span class="text-[11px] text-fg/65 flex-1 min-w-0 truncate">
-        <span class="font-semibold text-[#FF8A3D]">{stackCount}</span> in paste stack · <kbd class="kbd px-1 py-0.5 text-[9px]">{pasteStackLabel}</kbd> to paste next
+        <span class="font-semibold text-accent">{stackCount}</span> in paste stack · <kbd class="kbd px-1 py-0.5 text-[9px]">{pasteStackLabel}</kbd> to paste next
       </span>
-      <button onclick={clearStack} class="text-[10px] text-fg/40 hover:text-[#FF8A3D] transition-colors shrink-0">Clear</button>
+      <button onclick={clearStack} class="text-[10px] text-fg/40 hover:text-accent transition-colors shrink-0">Clear</button>
     </div>
   {/if}
 
@@ -405,10 +405,10 @@
           role="button" tabindex="0" data-index={i}
         >
           {#if i === selectedIndex}
-            <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-5 bg-[#FF8A3D] rounded-r-full" aria-hidden="true"></div>
+            <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-5 bg-accent rounded-r-full" aria-hidden="true"></div>
           {/if}
           <div class="flex items-center gap-2.5 min-w-0">
-            <div class="w-[22px] h-[22px] flex items-center justify-center rounded-lg bg-[#FF8A3D]/[0.1] text-[#FF8A3D]/60 shrink-0">
+            <div class="w-[22px] h-[22px] flex items-center justify-center rounded-lg bg-accent/[0.1] text-accent/60 shrink-0">
               <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
               </svg>
@@ -428,7 +428,7 @@
       <div
         class="relative flex items-center gap-2.5 px-3 py-[8px] rounded-xl cursor-default transition-all duration-100 group
           {isSelected ? 'bg-overlay/[0.08]' : 'hover:bg-overlay/[0.04]'}"
-        style="{isSelected ? 'box-shadow: inset 0 0 0 1px rgba(255,138,61,0.15)' : ''}"
+        style="{isSelected ? 'box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.15)' : ''}"
         onclick={() => copyAndPaste(item)}
         onmouseenter={(e) => handleItemHoverStart(e, item)}
         onmousemove={(e) => handleItemHoverMove(e, item)}
@@ -438,7 +438,7 @@
       >
         <!-- Left accent: orange when selected, type color otherwise -->
         {#if isSelected}
-          <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-6 bg-gradient-to-b from-[#FF8A3D] to-[#ff6b1a] rounded-r-full" aria-hidden="true"></div>
+          <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-6 bg-gradient-to-b from-accent to-accent/80 rounded-r-full" aria-hidden="true"></div>
         {:else if item.is_permanent}
           <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-4 bg-amber-400/40 rounded-r-full" aria-hidden="true"></div>
         {:else if itemUrl}
@@ -511,7 +511,7 @@
           <button
             onclick={(e) => { e.stopPropagation(); addToStack(item); }}
             title="Add to paste stack ({namedShortcuts.addToStack})"
-            class="p-1 rounded-lg transition-all text-fg/20 opacity-0 group-hover:opacity-100 hover:text-[#FF8A3D] hover:bg-overlay/[0.06]"
+            class="p-1 rounded-lg transition-all text-fg/20 opacity-0 group-hover:opacity-100 hover:text-accent hover:bg-overlay/[0.06]"
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           </button>
@@ -534,7 +534,7 @@
           </button>
           <button
             onclick={(e) => { e.stopPropagation(); deleteItem(item); }}
-            class="p-1 opacity-0 group-hover:opacity-100 hover:bg-[#FF8A3D]/[0.08] rounded-lg transition-all text-fg/25 hover:text-[#FF8A3D]/60"
+            class="p-1 opacity-0 group-hover:opacity-100 hover:bg-accent/[0.08] rounded-lg transition-all text-fg/25 hover:text-accent/60"
             title="Delete"
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -574,7 +574,7 @@
               onclick={() => addToGroup(showGroupSelector!, cat)}
               class="w-full text-left px-3 py-2 text-[12px] hover:bg-overlay/[0.05] rounded-xl transition-colors flex items-center gap-2 text-fg/40 hover:text-fg/80"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 text-[#FF8A3D]/40 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 text-accent/40 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
               </svg>
               {cat}

@@ -7,7 +7,7 @@
   function accent(type: ToastType): string {
     if (type === "success") return "#AEB291";
     if (type === "error") return "#F87171";
-    return "#FF8A3D";
+    return "rgb(var(--accent-rgb))";
   }
 </script>
 

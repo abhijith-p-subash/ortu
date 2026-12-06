@@ -3,15 +3,16 @@
 @import "tailwindcss/utilities";
 
 /* Theme tokens as RGB triplets so Tailwind colors (rgb(var(--x) / <alpha>)) work.
-   Dark is the default; [data-theme="light"] overrides it. Accent colors
-   (orange, sage) are intentionally theme-independent. */
+   Dark is the default; [data-theme="light"] overrides it. The accent is
+   theme-independent and user-selectable (see lib/accent.ts). */
 :root {
   --app:     8 9 12;
   --surface: 19 21 27;
   --raised:  28 31 40;
   --fg:      255 255 255;
   --overlay: 255 255 255;
-  --accent:  #ff8a3d;
+  --accent-rgb: 255 138 61;
+  --accent-fg:  0 0 0;
   --sage:    #aeb291;
 }
 
@@ -76,7 +77,7 @@ body {
 
 /* ── Buttons ─────────────────────────────────────────── */
 .btn-primary {
-  @apply h-8 px-4 bg-[#FF8A3D] text-black rounded-lg text-[12px] font-semibold hover:bg-[#ff9a56] transition-colors active:scale-95;
+  @apply h-8 px-4 bg-accent text-accent-fg rounded-lg text-[12px] font-semibold hover:bg-accent/85 transition-colors active:scale-95;
 }
 
 .btn-ghost {

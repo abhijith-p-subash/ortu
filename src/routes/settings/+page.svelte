@@ -4,6 +4,7 @@
   import { goto } from "$app/navigation";
   import { platform } from "@tauri-apps/plugin-os";
   import { setTheme, getStoredTheme, type Theme } from "$lib/theme";
+  import { ACCENT_PRESETS, getStoredAccent, setAccent } from "$lib/accent";
   import { SHORTCUT_ACTIONS, prettyAccelerator, acceleratorFromEvent, getKeyLabels } from "$lib/shortcuts";
   import { showToast } from "$lib/toast";
   import Toaster from "$lib/Toaster.svelte";
@@ -40,6 +41,12 @@
     try {
       await invoke("set_setting", { key: "linux_paste_shortcut", value });
     } catch { showToast("Failed to save setting", "error"); }
+  }
+
+  let currentAccent = $state(getStoredAccent());
+  function selectAccent(value: string) {
+    setAccent(value);
+    currentAccent = getStoredAccent();
   }
 
   let pasteOnSelect = $state(true);
@@ -199,9 +206,33 @@
                 aria-checked={currentTheme === opt.value}
                 onclick={() => selectTheme(opt.value)}
                 class="px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors
-                  {currentTheme === opt.value ? 'bg-[#FF8A3D] text-black' : 'text-fg/60 hover:text-fg/90'}"
+                  {currentTheme === opt.value ? 'bg-accent text-accent-fg' : 'text-fg/60 hover:text-fg/90'}"
               >{opt.label}</button>
             {/each}
+          </div>
+        </div>
+        <div class="flex items-center justify-between gap-4 p-3.5 bg-surface rounded-xl border border-overlay/[0.08]">
+          <div class="text-[13px] font-medium text-fg/80">Accent color</div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            {#each ACCENT_PRESETS as preset}
+              <button
+                aria-label={preset.label}
+                aria-pressed={currentAccent === preset.value}
+                title={preset.label}
+                onclick={() => selectAccent(preset.value)}
+                style="background-color: {preset.value}"
+                class="h-5 w-5 rounded-full transition-transform hover:scale-110
+                  {currentAccent === preset.value ? 'ring-2 ring-fg/70 ring-offset-2 ring-offset-surface' : ''}"
+              ></button>
+            {/each}
+            <input
+              type="color"
+              aria-label="Custom accent color"
+              title="Custom color"
+              value={currentAccent}
+              oninput={(e) => selectAccent(e.currentTarget.value)}
+              class="h-6 w-8 cursor-pointer rounded border border-overlay/[0.15] bg-transparent p-0"
+            />
           </div>
         </div>
       </section>
@@ -219,7 +250,7 @@
             aria-checked={pasteOnSelect}
             aria-label="Toggle automatic paste"
             onclick={togglePasteOnSelect}
-            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {pasteOnSelect ? 'bg-[#FF8A3D]' : 'bg-overlay/[0.18]'}"
+            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {pasteOnSelect ? 'bg-accent' : 'bg-overlay/[0.18]'}"
           >
             <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {pasteOnSelect ? 'translate-x-[16px]' : ''}"></span>
           </button>
@@ -237,7 +268,7 @@
                   aria-checked={pasteShortcut === opt.value}
                   onclick={() => selectPasteShortcut(opt.value)}
                   class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors
-                    {pasteShortcut === opt.value ? 'bg-[#FF8A3D] text-black' : 'text-fg/60 hover:text-fg/90'}"
+                    {pasteShortcut === opt.value ? 'bg-accent text-accent-fg' : 'text-fg/60 hover:text-fg/90'}"
                 >{opt.label}</button>
               {/each}
             </div>
@@ -258,7 +289,7 @@
             aria-checked={autoMaskSecrets}
             aria-label="Toggle auto-mask secrets"
             onclick={toggleAutoMask}
-            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {autoMaskSecrets ? 'bg-[#FF8A3D]' : 'bg-overlay/[0.18]'}"
+            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {autoMaskSecrets ? 'bg-accent' : 'bg-overlay/[0.18]'}"
           >
             <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {autoMaskSecrets ? 'translate-x-[16px]' : ''}"></span>
           </button>
@@ -273,7 +304,7 @@
             aria-checked={skipConcealed}
             aria-label="Toggle skip confidential content"
             onclick={toggleSkipConcealed}
-            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {skipConcealed ? 'bg-[#FF8A3D]' : 'bg-overlay/[0.18]'}"
+            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {skipConcealed ? 'bg-accent' : 'bg-overlay/[0.18]'}"
           >
             <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {skipConcealed ? 'translate-x-[16px]' : ''}"></span>
           </button>
@@ -289,7 +320,7 @@
             <div class="flex shrink-0 rounded-lg bg-overlay/[0.06] border border-overlay/[0.1] p-0.5">
               {#each RETENTION_DAYS as opt}
                 <button onclick={() => applyRetention(opt.value, retentionMax)}
-                  class="px-2 py-1 rounded-md text-[11px] font-medium transition-colors {retentionMode === opt.value ? 'bg-[#FF8A3D] text-black' : 'text-fg/60 hover:text-fg/90'}">{opt.label}</button>
+                  class="px-2 py-1 rounded-md text-[11px] font-medium transition-colors {retentionMode === opt.value ? 'bg-accent text-accent-fg' : 'text-fg/60 hover:text-fg/90'}">{opt.label}</button>
               {/each}
             </div>
           </div>
@@ -298,7 +329,7 @@
             <div class="flex shrink-0 rounded-lg bg-overlay/[0.06] border border-overlay/[0.1] p-0.5">
               {#each RETENTION_MAX as opt}
                 <button onclick={() => applyRetention(retentionMode, opt.value)}
-                  class="px-2 py-1 rounded-md text-[11px] font-medium transition-colors {retentionMax === opt.value ? 'bg-[#FF8A3D] text-black' : 'text-fg/60 hover:text-fg/90'}">{opt.label}</button>
+                  class="px-2 py-1 rounded-md text-[11px] font-medium transition-colors {retentionMax === opt.value ? 'bg-accent text-accent-fg' : 'text-fg/60 hover:text-fg/90'}">{opt.label}</button>
               {/each}
             </div>
           </div>
@@ -313,7 +344,7 @@
       <section class="space-y-3">
         <div class="flex items-center justify-between">
           <div class="text-[9px] font-semibold uppercase tracking-[0.1em] text-fg/30">Global Shortcuts</div>
-          <button onclick={restoreDefaultShortcuts} class="text-[10px] font-medium text-fg/45 hover:text-[#FF8A3D] transition-colors">Restore defaults</button>
+          <button onclick={restoreDefaultShortcuts} class="text-[10px] font-medium text-fg/45 hover:text-accent transition-colors">Restore defaults</button>
         </div>
         <div class="bg-surface rounded-xl border border-overlay/[0.08] divide-y divide-overlay/[0.06]">
           {#each SHORTCUT_ACTIONS as action}
@@ -324,12 +355,12 @@
               </div>
               {#if capturingAction === action.id}
                 <button onclick={() => (capturingAction = null)}
-                  class="shrink-0 h-[28px] px-3 rounded-lg border border-[#FF8A3D]/40 bg-[#FF8A3D]/[0.1] text-[11px] font-semibold text-[#FF8A3D] animate-pulse">
+                  class="shrink-0 h-[28px] px-3 rounded-lg border border-accent/40 bg-accent/[0.1] text-[11px] font-semibold text-accent animate-pulse">
                   Press keys… (Esc)
                 </button>
               {:else}
                 <button onclick={() => startCapture(action.id)} title="Click, then press the new key combination"
-                  class="kbd shrink-0 h-[28px] min-w-[64px] px-3 text-[12px] font-semibold hover:border-[#FF8A3D]/50 hover:text-[#FF8A3D] transition-colors">
+                  class="kbd shrink-0 h-[28px] min-w-[64px] px-3 text-[12px] font-semibold hover:border-accent/50 hover:text-accent transition-colors">
                   {prettyAccelerator(customShortcuts[action.id] ?? "", currentPlatform)}
                 </button>
               {/if}

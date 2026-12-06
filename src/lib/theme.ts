@@ -1,3 +1,5 @@
+import { applyAccent } from "./accent";
+
 export type Theme = "dark" | "light" | "system";
 
 const KEY = "ortu-theme";
@@ -25,6 +27,8 @@ export function applyTheme(t: Theme): void {
   if (typeof document === "undefined") return;
   const resolved = resolveTheme(t);
   document.documentElement.setAttribute("data-theme", resolved);
+  // Applied here so every window that refreshes its theme gets the accent too.
+  applyAccent();
   // Keep the native window titlebar in sync so the title stays legible.
   syncTitlebar(resolved === "dark");
 }
