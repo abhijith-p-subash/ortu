@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> **This is a personal fork of [Ortu](https://github.com/abhijith-p-subash/ortu)** by
+> [Abhijith P Subash](https://github.com/abhijith-p-subash), adapted to my own use.
+> It is not the official project and its author does not maintain or support it.
+> For the original app, go to the upstream repository.
+>
+> What differs here: Wayland support, `ortu --popup`, search by description,
+> `Ctrl+J` / `Ctrl+K`, history kept across reboots, a copy-only option and a Linux
+> `curl` installer. Details in the [changelog](CHANGELOG.md). Builds and updates
+> come from this fork, signed with its own key.
+
 <div align="center">
 
 <img src="static/logo.png" alt="Ortu" width="96" height="96" />
@@ -11,7 +22,7 @@ Built with [Tauri](https://tauri.app) (Rust) + [SvelteKit](https://kit.svelte.de
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-blue.svg)](#supported-platforms)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB.svg)](https://tauri.app)
-[![Release](https://img.shields.io/github/v/release/abhijith-p-subash/ortu?sort=semver)](https://github.com/abhijith-p-subash/ortu/releases)
+[![Release](https://img.shields.io/github/v/release/rafaelameijeiras/ortu?sort=semver)](https://github.com/rafaelameijeiras/ortu/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00.svg?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/abhijithpsubash)
 
 [Website](https://ortu.abhijithpsubash.com/) · [Features](#features) · [Install](#install) · [Build from source](#build-from-source) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
@@ -76,7 +87,7 @@ See the full breakdown in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Install
 
-Download the latest installer for your OS from the **[Releases page](https://github.com/abhijith-p-subash/ortu/releases/latest)**.
+Download the latest installer for your OS from the **[Releases page](https://github.com/rafaelameijeiras/ortu/releases/latest)**.
 
 | Platform | Artifacts |
 |----------|-----------|
@@ -215,13 +226,14 @@ Contributions are welcome! Please read **[CONTRIBUTING.md](CONTRIBUTING.md)** an
 
 ## Links
 
-- 🌐 Website: <https://ortu.abhijithpsubash.com/>
-- 📦 Releases: <https://github.com/abhijith-p-subash/ortu/releases>
-- 🐙 Source: <https://github.com/abhijith-p-subash/ortu>
+- 📦 Releases (this fork): <https://github.com/rafaelameijeiras/ortu/releases>
+- 🐙 Source (this fork): <https://github.com/rafaelameijeiras/ortu>
+- ⬆️ Original project: <https://github.com/abhijith-p-subash/ortu>
+- 🌐 Original website: <https://ortu.abhijithpsubash.com/>
 
 ## Support
 
-Ortu is free and open source. If it saves you time, you can support development:
+Ortu is free and open source. If it saves you time, you can support the original author:
 
 <a href="https://buymeacoffee.com/abhijithpsubash" target="_blank">
   <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-abhijithpsubash-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" />
