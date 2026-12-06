@@ -53,9 +53,9 @@
   }
 
   // ── History retention ──────────────────────────────────
-  // retentionMode: "reboot" (default — clear ungrouped & unpinned on every OS
-  // reboot) | "0" (forever) | "7" | "30" | "90" (clear older than N days).
-  let retentionMode = $state<string>("reboot");
+  // retentionMode: "0" (default, forever) | "reboot" (clear ungrouped & unpinned
+  // on every OS reboot) | "7" | "30" | "90" (clear older than N days).
+  let retentionMode = $state<string>("0");
   let retentionMax = $state(0);
   const RETENTION_DAYS = [
     { value: "reboot", label: "On reboot" },
@@ -71,7 +71,7 @@
   async function loadRetention() {
     try {
       const d = (await invoke("get_setting", { key: "retention_days" })) as string | null;
-      retentionMode = d && d.trim() ? d : "reboot";
+      retentionMode = d && d.trim() ? d : "0";
       const m = (await invoke("get_setting", { key: "retention_max_items" })) as string | null;
       retentionMax = m ? parseInt(m) || 0 : 0;
     } catch { /* defaults */ }

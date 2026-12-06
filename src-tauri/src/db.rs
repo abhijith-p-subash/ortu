@@ -395,13 +395,11 @@ impl ClipboardDB {
         let previous = Self::get_meta_value(&tx, "boot_session_id")?;
         let changed = previous.as_deref() != Some(boot_session_id);
 
-        // "Keep history" mode (retention_days). Default (unset) = "reboot":
-        // clear ephemeral history on every OS reboot. Any other value
-        // ("0"/"7"/"30"/"90") keeps history across reboots.
-        let mode = Self::get_meta_value(&tx, "retention_days")?
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "reboot".to_string());
-        let wipe_on_reboot = mode == "reboot";
+        // "Keep history" mode (retention_days). Only "reboot" clears ephemeral
+        // history on an OS reboot. Unset (forever) and "0"/"7"/"30"/"90" keep it
+        // across reboots.
+        let wipe_on_reboot =
+            Self::get_meta_value(&tx, "retention_days")?.as_deref() == Some("reboot");
 
         let mut wiped = false;
         if changed {
@@ -679,6 +677,11 @@ impl ClipboardDB {
         }
 
         tx.commit()?;
+        drop(conn);
+
+        // Enforce the retention limits now rather than at the next hourly pass,
+        // so the oldest entry rotates out as the new one arrives.
+        let _ = self.prune_expired();
         Ok(item_id)
     }
 
@@ -1225,7 +1228,7 @@ impl ClipboardDB {
                                  JOIN groups g ON g.id = ig.group_id
                                  WHERE ig.item_id = h2.id AND g.is_system = 0
                                )
-                             ORDER BY h2.created_at DESC
+                             ORDER BY h2.created_at DESC, h2.id DESC
                              LIMIT ?1
                            )"
                     ),
@@ -1581,5 +1584,25 @@ mod tests {
         assert_eq!(found(&db, "group:url dashboard"), vec![url]);
         assert_eq!(found(&db, "group:url example"), vec![url]);
         assert!(found(&db, "group:url wanted").is_empty());
+    }
+
+    #[test]
+    fn history_survives_a_reboot_by_default() {
+        let db = memory_db();
+        db.insert_item("kept".to_string(), None).unwrap();
+        db.clear_ephemeral_on_boot_change("boot-1").unwrap();
+        db.clear_ephemeral_on_boot_change("boot-2").unwrap();
+        assert_eq!(contents(&db), ["kept"]);
+    }
+
+    #[test]
+    fn max_items_drops_the_oldest_as_soon_as_a_new_one_arrives() {
+        let db = memory_db();
+        db.set_setting("retention_max_items", "2").unwrap();
+        db.add_manual_item("pinned".to_string(), None, None).unwrap();
+        for content in ["first", "second", "third"] {
+            db.insert_item(content.to_string(), None).unwrap();
+        }
+        assert_eq!(contents(&db), ["pinned", "second", "third"]);
     }
 }
