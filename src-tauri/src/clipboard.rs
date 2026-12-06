@@ -67,9 +67,7 @@ fn store_image(db: &ClipboardDB, img: arboard::ImageData, hash: &str) -> Result<
         .write_to(&mut Cursor::new(&mut thumb), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
 
-    db.insert_blob(hash, "image/png", &png, Some(&thumb)).map_err(|e| e.to_string())?;
-    db.insert_auto_grouped_content("image", hash.to_string(), vec![("Images".to_string(), 1.0)], false)
-        .map_err(|e| e.to_string())?;
+    db.insert_image(hash, &png, &thumb).map_err(|e| e.to_string())?;
     Ok(())
 }
 

@@ -605,7 +605,7 @@ impl ClipboardDB {
         if let Some(cat) = category.clone() {
             groups.push((cat, 1.0));
         }
-        self.insert_item_with_groups("text", content, category, groups, false, false)
+        self.insert_item_with_groups("text", content, category, groups, false, false, None)
     }
 
     pub fn insert_auto_grouped_content(
@@ -616,7 +616,22 @@ impl ClipboardDB {
         is_sensitive: bool,
     ) -> Result<i64> {
         let primary = groups.first().map(|(name, _)| name.clone());
-        self.insert_item_with_groups(content_type, content, primary, groups, true, is_sensitive)
+        self.insert_item_with_groups(content_type, content, primary, groups, true, is_sensitive, None)
+    }
+
+    /// Stores a PNG and the history row that references it by hash in one
+    /// transaction, so a concurrent retention pass never sees the bytes as
+    /// orphaned.
+    pub fn insert_image(&self, hash: &str, png: &[u8], thumb: &[u8]) -> Result<i64> {
+        self.insert_item_with_groups(
+            "image",
+            hash.to_string(),
+            Some("Images".to_string()),
+            vec![("Images".to_string(), 1.0)],
+            true,
+            false,
+            Some((png, thumb)),
+        )
     }
 
     fn insert_item_with_groups(
@@ -627,9 +642,17 @@ impl ClipboardDB {
         groups: Vec<(String, f32)>,
         system_groups: bool,
         is_sensitive: bool,
+        image: Option<(&[u8], &[u8])>,
     ) -> Result<i64> {
         let mut conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = conn.transaction()?;
+
+        if let Some((png, thumb)) = image {
+            tx.execute(
+                "INSERT OR IGNORE INTO blobs (hash, mime, data, thumb) VALUES (?1, 'image/png', ?2, ?3)",
+                params![content, png, thumb],
+            )?;
+        }
 
         let existing_item_id: Option<i64> = tx
             .query_row(
@@ -1126,17 +1149,6 @@ impl ClipboardDB {
 
     // --- Image blob store ---
 
-    /// Stores image bytes (+ optional thumbnail) keyed by content hash. No-op if
-    /// the hash already exists (content-addressed dedup).
-    pub fn insert_blob(&self, hash: &str, mime: &str, data: &[u8], thumb: Option<&[u8]>) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
-        conn.execute(
-            "INSERT OR IGNORE INTO blobs (hash, mime, data, thumb) VALUES (?1, ?2, ?3, ?4)",
-            params![hash, mime, data, thumb],
-        )?;
-        Ok(())
-    }
-
     /// Full binary payload for a blob hash.
     pub fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -1604,5 +1616,19 @@ mod tests {
             db.insert_item(content.to_string(), None).unwrap();
         }
         assert_eq!(contents(&db), ["pinned", "second", "third"]);
+    }
+
+    #[test]
+    fn an_image_and_its_bytes_are_stored_together_and_rotate_together() {
+        let db = memory_db();
+        db.set_setting("retention_max_items", "1").unwrap();
+
+        db.insert_image("hash-1", b"png", b"thumb").unwrap();
+        assert_eq!(db.get_blob("hash-1").unwrap(), b"png");
+        assert_eq!(contents(&db), ["hash-1"]);
+
+        db.insert_item("newer".to_string(), None).unwrap();
+        assert!(db.get_blob("hash-1").is_err());
+        assert_eq!(contents(&db), ["newer"]);
     }
 }
