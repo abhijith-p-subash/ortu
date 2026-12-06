@@ -18,6 +18,7 @@ First release of this fork.
 
 ### Fixed
 - Searching matches entry descriptions, including in the type filters.
+- The popup no longer renders see-through on Linux Wayland.
 
 ### Added
 - Wayland support for capture, copy and paste (needs `wtype`).

@@ -631,20 +631,24 @@
     border-radius: 14px !important;
   }
 
-  /* ── Windows ──────────────────────────────────────────
-     The Windows popup window is opaque (transparent compositing is
-     unreliable there). A CSS-rounded shell over a square opaque window
-     leaves bare white triangles in the corners. Fix: fill the window
-     edge-to-edge with the solid app background and let DWM round the
-     window itself (see apply_popup_rounded_corners in lib.rs). No CSS
-     rounding ⇒ no white corner gaps. */
+  /* ── Windows and Linux ────────────────────────────────
+     The popup window is opaque there (transparent compositing is
+     unreliable). A CSS-rounded shell over a square opaque window leaves
+     bare triangles in the corners. Fix: fill the window edge-to-edge with
+     the solid app background and let the system round the window (DWM on
+     Windows, see apply_popup_rounded_corners in lib.rs; the compositor on
+     Linux). No CSS rounding ⇒ no corner gaps. */
   :global(html[data-platform="windows"]),
-  :global(html[data-platform="windows"] body) {
+  :global(html[data-platform="windows"] body),
+  :global(html[data-platform="linux"]),
+  :global(html[data-platform="linux"] body) {
     border-radius: 0 !important;
     background: rgb(var(--app)) !important;
   }
-  :global(html[data-platform="windows"]) .popup-shell {
+  :global(html[data-platform="windows"]) .popup-shell,
+  :global(html[data-platform="linux"]) .popup-shell {
     border-radius: 0 !important;
     border-color: transparent !important;
+    background: rgb(var(--app)) !important;
   }
 </style>

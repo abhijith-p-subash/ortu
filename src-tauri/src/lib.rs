@@ -664,15 +664,10 @@ fn ensure_popup_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
         .skip_taskbar(true)
         .focused(true);
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        builder = builder.transparent(true);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        builder = builder.transparent(false);
-    }
+    // Only macOS composites a transparent popup reliably. With WebKitGTK's
+    // DMA-BUF renderer disabled (see configure_linux_webkit) a transparent
+    // window on Wayland only paints the regions that change.
+    builder = builder.transparent(cfg!(target_os = "macos"));
 
     let window = match builder.build() {
         Ok(window) => window,
