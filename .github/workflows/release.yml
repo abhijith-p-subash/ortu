@@ -63,6 +63,6 @@ jobs:
           # was published last.
           tagName: v__VERSION__ # the action replaces __VERSION__ with the app version
           releaseName: "Ortu v__VERSION__"
-          releaseBody: "See [CHANGELOG.md](https://github.com/abhijith-p-subash/ortu/blob/main/CHANGELOG.md) for what changed, and the assets below to download this version."
+          releaseBody: "See [CHANGELOG.md](https://github.com/rafaelameijeiras/ortu/blob/main/CHANGELOG.md) for what changed, and the assets below to download this version."
           releaseDraft: true
           prerelease: false

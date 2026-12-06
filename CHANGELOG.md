@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-06
+
+First release of this fork.
+
+### Changed
+- History is kept across reboots by default, and the max-items limit is applied
+  on every capture.
+- Update checks and downloads point to this fork, signed with its own key.
+
+### Fixed
+- Searching matches entry descriptions, including in the type filters.
+
 ### Added
+- Wayland support for capture, copy and paste (needs `wtype`).
+- `ortu --popup` toggles the quick popup.
+- `Ctrl+J` / `Ctrl+K` move the selection.
 - **Copies marked confidential are skipped (macOS)** — password managers such
   as 1Password, Bitwarden, KeePassXC, Strongbox and Enpass flag copied passwords
   as confidential using the [nspasteboard.org](https://nspasteboard.org)
