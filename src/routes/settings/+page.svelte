@@ -57,6 +57,19 @@
     } catch { showToast("Failed to save setting", "error"); }
   }
 
+  let hideGrouped = $state(false);
+  async function loadHideGrouped() {
+    try {
+      hideGrouped = (await invoke("get_setting", { key: "hide_grouped_entries" })) === "1";
+    } catch { /* default off */ }
+  }
+  async function toggleHideGrouped() {
+    hideGrouped = !hideGrouped;
+    try {
+      await invoke("set_setting", { key: "hide_grouped_entries", value: hideGrouped ? "1" : "0" });
+    } catch { showToast("Failed to save setting", "error"); }
+  }
+
   let currentAccent = $state(getStoredAccent());
   function selectAccent(value: string) {
     setAccent(value);
@@ -184,7 +197,7 @@
     currentTheme = getStoredTheme();
     (async () => {
       try { currentPlatform = await platform(); } catch { /* keep default */ }
-      await Promise.all([loadLaunchAtLogin(), loadPasteOnSelect(), loadPasteShortcut(), loadAutoMask(), loadSkipConcealed(), loadRetention(), loadShortcuts()]);
+      await Promise.all([loadHideGrouped(), loadLaunchAtLogin(), loadPasteOnSelect(), loadPasteShortcut(), loadAutoMask(), loadSkipConcealed(), loadRetention(), loadShortcuts()]);
     })();
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
@@ -224,6 +237,26 @@
             class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {launchAtLogin ? 'bg-accent' : 'bg-overlay/[0.18]'}"
           >
             <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {launchAtLogin ? 'translate-x-[16px]' : ''}"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Groups -->
+      <section class="space-y-3">
+        <div class="text-[9px] font-semibold uppercase tracking-[0.1em] text-fg/30">Groups</div>
+        <div class="flex items-start justify-between gap-4 p-3.5 bg-surface rounded-xl border border-overlay/[0.08]">
+          <div class="min-w-0">
+            <div class="text-[13px] font-medium text-fg/80">Hide grouped entries from history</div>
+            <p class="text-[11px] text-fg/45 mt-0.5 leading-relaxed">History and its search only show entries that are in none of your groups. Open a group to see and search its entries.</p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={hideGrouped}
+            aria-label="Toggle hiding grouped entries"
+            onclick={toggleHideGrouped}
+            class="relative shrink-0 mt-0.5 h-[22px] w-[38px] rounded-full transition-colors {hideGrouped ? 'bg-accent' : 'bg-overlay/[0.18]'}"
+          >
+            <span class="absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-transform {hideGrouped ? 'translate-x-[16px]' : ''}"></span>
           </button>
         </div>
       </section>

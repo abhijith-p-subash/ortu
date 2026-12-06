@@ -17,6 +17,7 @@
   // ── Core state ─────────────────────────────────────────
   let history = $state<ClipboardItem[]>([]);
   let allItems = $state<ClipboardItem[]>([]); // unfiltered, for sidebar counts
+  let hideGrouped = $state(false);
   let groups = $state<string[]>([]);
   let searchQuery = $state("");
   let selectedIndex = $state(0);
@@ -210,7 +211,10 @@
 
   // ── Derived: sidebar counts ────────────────────────────
   let sidebarCounts = $derived.by(() => {
-    const all    = allItems.length;
+    // "All History" counts what it lists; the rest count everything.
+    const all    = hideGrouped
+      ? allItems.filter(i => !i.groups?.some(g => groups.includes(g))).length
+      : allItems.length;
     const url    = allItems.filter(i => i.category === "URL").length;
     const text   = allItems.filter(i => i.category === "Text").length;
     const files  = allItems.filter(i => i.content_type === "files").length;
@@ -431,7 +435,8 @@
 
   async function loadAllItems() {
     try {
-      const data = (await invoke("get_history", { search: null })) as ClipboardItem[];
+      const data = (await invoke("get_history", { search: null, includeGrouped: true })) as ClipboardItem[];
+      hideGrouped = (await invoke("get_setting", { key: "hide_grouped_entries" })) === "1";
       allItems = data;
     } catch { /* non-critical */ }
   }

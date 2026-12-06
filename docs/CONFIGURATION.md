@@ -11,6 +11,7 @@ SQLite database — there are no external config files to edit by hand.
 | Theme | _(stored client-side)_ | `system` \| `light` \| `dark` | `dark` |
 | Accent color | _(stored client-side)_ | `#rrggbb` | `#ff8a3d` |
 | Start at login | `launch_at_login` | `0` \| `1` | unset = on |
+| Hide grouped entries from history | `hide_grouped_entries` | `0` \| `1` | unset = off |
 | Paste automatically from the popup | `paste_on_select` | `0` \| `1` | unset = on |
 | Paste shortcut for text (Linux) | `linux_paste_shortcut` | `shift-insert` \| `ctrl-v` | unset = `shift-insert` |
 | Auto-mask detected secrets | `auto_mask_secrets` | `0` \| `1` | `0` (off) |

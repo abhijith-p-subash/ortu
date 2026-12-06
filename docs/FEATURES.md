@@ -100,6 +100,8 @@ Pinned items and items in a user group are **always** kept. See
 ## System integration
 
 - **Global hotkeys** — open popup, copy-to-stack, paste-next; all rebindable.
+- **Hide grouped entries** (optional). History and its search show only entries
+  in none of your groups; each group keeps and searches its own.
 - **Auto-start on login.** On by default; **Start at login** in Settings removes
   the startup entry.
 - **Tray icon** with show/quit.

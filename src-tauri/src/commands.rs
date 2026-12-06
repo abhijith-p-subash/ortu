@@ -46,8 +46,13 @@ fn validate_path(path_str: &str) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn get_history(app: AppHandle, search: Option<String>) -> Result<Vec<ClipboardItem>, String> {
+pub fn get_history(app: AppHandle, search: Option<String>,
+    include_grouped: Option<bool>) -> Result<Vec<ClipboardItem>, String> {
     let db = app.state::<ClipboardDB>();
+    // The sidebar counts entries per group, so it asks for everything.
+    if include_grouped == Some(true) {
+        return db.query_history(search, false).map_err(|e| e.to_string());
+    }
     db.get_history(search).map_err(|e| e.to_string())
 }
 

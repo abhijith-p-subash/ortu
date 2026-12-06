@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Setting to hide entries that are in your groups from the history and its
+  search. Group and type filters are unaffected.
+
 ## [2.2.1] - 2026-12-06
 
 ### Fixed

@@ -56,6 +56,7 @@ Based on upstream commit
 | Linux install | Packages | Also a `curl` installer; `libxdo` not needed |
 | Start at login | Always | Can be turned off in Settings, which removes the startup entry |
 | Accent color | Orange | Selectable |
+| Entries in your groups | Always in history | Can be hidden from history and its search |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
 | Saving an image | Image and entry saved separately | Saved together |

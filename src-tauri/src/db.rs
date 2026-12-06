@@ -708,7 +708,28 @@ impl ClipboardDB {
         Ok(item_id)
     }
 
+    /// History as the user sees it: with `hide_grouped_entries` on, anything in
+    /// one of their groups is left out unless a group or type filter is used.
     pub fn get_history(&self, search: Option<String>) -> Result<Vec<ClipboardItem>> {
+        let hide = self.get_setting("hide_grouped_entries")?.as_deref() == Some("1");
+        self.query_history(search, hide)
+    }
+
+    pub fn query_history(
+        &self,
+        search: Option<String>,
+        hide_grouped: bool,
+    ) -> Result<Vec<ClipboardItem>> {
+        // Applied in SQL so that hidden rows don't count against the LIMIT.
+        let visible = if hide_grouped {
+            "NOT EXISTS (
+                SELECT 1 FROM item_groups ig
+                JOIN groups g ON ig.group_id = g.id
+                WHERE ig.item_id = history.id AND g.is_system = 0
+            )"
+        } else {
+            "1"
+        };
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut stmt;
         let mut rows;
@@ -789,28 +810,28 @@ impl ClipboardDB {
                 // fuzzy reranker orders the candidate set.
                 match (self.fts_enabled, build_fts_query(&s)) {
                     (true, Some(fts)) => {
-                        stmt = conn.prepare(
+                        stmt = conn.prepare(&format!(
                             "SELECT id, content_type, raw_content, category, is_permanent, created_at, description, COALESCE(is_manual, 0), COALESCE(is_sensitive, 0)
                              FROM history
-                             WHERE id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?1)
+                             WHERE {visible} AND (id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?1)
                                 OR category LIKE ?2
                                 OR EXISTS (
                                     SELECT 1
                                     FROM item_groups ig
                                     JOIN groups g ON ig.group_id = g.id
                                     WHERE ig.item_id = history.id AND g.name LIKE ?2
-                                )
+                                ))
                              ORDER BY is_permanent DESC, created_at DESC
-                             LIMIT 500",
-                        )?;
+                             LIMIT 500"
+                        ))?;
                         rows = stmt.query(params![fts, pattern])?;
                     }
                     _ => {
                         // Fallback: LIKE scan (FTS unavailable or no usable tokens).
-                        stmt = conn.prepare(
+                        stmt = conn.prepare(&format!(
                             "SELECT id, content_type, raw_content, category, is_permanent, created_at, description, COALESCE(is_manual, 0), COALESCE(is_sensitive, 0)
                              FROM history
-                             WHERE raw_content LIKE ?1
+                             WHERE {visible} AND (raw_content LIKE ?1
                                 OR description LIKE ?1
                                 OR category LIKE ?1
                                 OR EXISTS (
@@ -818,21 +839,22 @@ impl ClipboardDB {
                                     FROM item_groups ig
                                     JOIN groups g ON ig.group_id = g.id
                                     WHERE ig.item_id = history.id AND g.name LIKE ?1
-                                )
+                                ))
                              ORDER BY is_permanent DESC, created_at DESC
-                             LIMIT 500",
-                        )?;
+                             LIMIT 500"
+                        ))?;
                         rows = stmt.query(params![pattern])?;
                     }
                 }
             }
         } else {
-            stmt = conn.prepare(
+            stmt = conn.prepare(&format!(
                 "SELECT id, content_type, raw_content, category, is_permanent, created_at, description, COALESCE(is_manual, 0), COALESCE(is_sensitive, 0)
                  FROM history
+                 WHERE {visible}
                  ORDER BY is_permanent DESC, created_at DESC
-                 LIMIT 100",
-            )?;
+                 LIMIT 100"
+            ))?;
             rows = stmt.query([])?;
         }
 
@@ -1557,6 +1579,80 @@ mod tests {
             .execute("UPDATE history SET description = ?1 WHERE id = ?2", params![label, id])
             .unwrap();
         id
+    }
+
+    fn listed(db: &ClipboardDB, search: Option<&str>) -> Vec<i64> {
+        let items = db.get_history(search.map(str::to_string)).unwrap();
+        let mut ids: Vec<i64> = items.into_iter().map(|item| item.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// A loose entry, one in a user group, and one only auto-classified.
+    fn with_a_group(db: &ClipboardDB) -> (i64, i64, i64) {
+        let add = |content: &str, groups: Vec<(String, f32)>| {
+            db.insert_auto_grouped_content("text", content.to_string(), groups, false)
+                .unwrap()
+        };
+        let loose = add("deploy loose", vec![]);
+        let grouped = add("deploy grouped", vec![]);
+        db.add_to_group(grouped, "Work".to_string()).unwrap();
+        let classified = add("deploy classified", vec![("Docker".to_string(), 1.0)]);
+        (loose, grouped, classified)
+    }
+
+    #[test]
+    fn grouped_entries_stay_in_history_by_default() {
+        let db = memory_db();
+        let (loose, grouped, classified) = with_a_group(&db);
+        assert_eq!(listed(&db, None), [loose, grouped, classified]);
+        assert_eq!(listed(&db, Some("deploy")), [loose, grouped, classified]);
+    }
+
+    #[test]
+    fn hiding_grouped_entries_leaves_groups_and_type_filters_alone() {
+        let db = memory_db();
+        let (loose, grouped, classified) = with_a_group(&db);
+        db.set_setting("hide_grouped_entries", "1").unwrap();
+
+        assert_eq!(listed(&db, None), [loose, classified]);
+        assert_eq!(listed(&db, Some("deploy")), [loose, classified]);
+        assert_eq!(listed(&db, Some("Work")), Vec::<i64>::new());
+        assert_eq!(listed(&db, Some("category:Work")), [grouped]);
+        assert_eq!(listed(&db, Some("category:Work deploy")), [grouped]);
+        assert_eq!(listed(&db, Some("category:Text")), [loose, grouped, classified]);
+        // The sidebar still needs everything to count each group.
+        assert_eq!(db.query_history(None, false).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn hidden_entries_do_not_use_up_the_list_limit() {
+        let db = memory_db();
+        let add = |content: String| {
+            db.insert_auto_grouped_content("text", content, vec![], false)
+                .unwrap()
+        };
+        let loose = add("old loose entry".to_string());
+        for n in 0..101 {
+            let id = add(format!("grouped {n}"));
+            db.add_to_group(id, "Work".to_string()).unwrap();
+        }
+        db.set_setting("hide_grouped_entries", "1").unwrap();
+        assert_eq!(listed(&db, None), [loose]);
+    }
+
+    #[test]
+    fn hiding_also_applies_when_the_search_has_no_words() {
+        let db = memory_db();
+        let add = |content: &str| {
+            db.insert_auto_grouped_content("text", content.to_string(), vec![], false)
+                .unwrap()
+        };
+        let loose = add("a -- b");
+        let grouped = add("c -- d");
+        db.add_to_group(grouped, "Work".to_string()).unwrap();
+        db.set_setting("hide_grouped_entries", "1").unwrap();
+        assert_eq!(listed(&db, Some("--")), [loose]);
     }
 
     fn found(db: &ClipboardDB, search: &str) -> Vec<i64> {
