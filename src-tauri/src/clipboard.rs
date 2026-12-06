@@ -551,6 +551,41 @@ fn pasteboard_types() -> Vec<String> {
     types
 }
 
+/// Ticks that read the clipboard after each change: more than one so a clip
+/// still locked by its owner is retried.
+const READS_PER_CHANGE: u8 = 3;
+
+/// Decides whether a tick needs to read the clipboard at all. Reading is costly
+/// (an image is decoded and hashed every time), so only changes are read.
+#[derive(Default)]
+struct ChangeGate {
+    seen: Option<u64>,
+    reads_left: u8,
+}
+
+impl ChangeGate {
+    /// `generation` changes with every copy; `None` means the platform cannot
+    /// tell, so every tick has to read.
+    fn should_read(&mut self, generation: Option<u64>) -> bool {
+        let Some(current) = generation else {
+            return true;
+        };
+        if self.seen != Some(current) {
+            self.seen = Some(current);
+            self.reads_left = READS_PER_CHANGE;
+        }
+        let read = self.reads_left > 0;
+        self.reads_left = self.reads_left.saturating_sub(1);
+        read
+    }
+
+    /// Marks the current content as one that must never be read.
+    fn skip(&mut self, generation: Option<u64>) {
+        self.seen = generation;
+        self.reads_left = 0;
+    }
+}
+
 pub fn start_listener(app: AppHandle) {
     thread::spawn(move || {
         let mut clipboard = match Clipboard::new() {
@@ -562,8 +597,18 @@ pub fn start_listener(app: AppHandle) {
         };
 
         let mut last_signature = String::new();
-        #[cfg(target_os = "macos")]
-        let mut last_change_count: i64 = -1;
+        let mut gate = ChangeGate::default();
+
+        #[cfg(target_os = "linux")]
+        let watch = crate::wayland_watch::ClipboardWatch::start();
+        let generation = || -> Option<u64> {
+            #[cfg(target_os = "macos")]
+            return Some(pasteboard_change_count() as u64);
+            #[cfg(target_os = "windows")]
+            return clipboard_win::seq_num().map(|n| u64::from(n.get()));
+            #[cfg(target_os = "linux")]
+            return watch.as_ref().and_then(|w| w.generation());
+        };
 
         // Shared pause flag (set from the header pill). Cloned out of managed
         // state so the loop never has to touch the app registry per-tick.
@@ -572,33 +617,22 @@ pub fn start_listener(app: AppHandle) {
         loop {
             thread::sleep(Duration::from_millis(350));
 
-            // Capture paused: skip reading/storing entirely. Keep the macOS
-            // change-count baseline current so resuming doesn't replay clips
-            // copied while paused.
+            // Capture paused: skip reading/storing entirely, and don't replay on
+            // resume what was copied while paused.
             if let Some(flag) = &paused_flag {
                 if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    #[cfg(target_os = "macos")]
-                    {
-                        last_change_count = pasteboard_change_count();
-                    }
+                    gate.skip(generation());
                     continue;
                 }
             }
 
-            // macOS fast path: bail out immediately when the pasteboard hasn't
-            // changed, avoiding all clipboard reads while idle.
-            #[cfg(target_os = "macos")]
-            {
-                let cc = pasteboard_change_count();
-                if cc == last_change_count {
-                    continue;
-                }
-                last_change_count = cc;
+            // Nothing new on the clipboard: don't touch it.
+            if !gate.should_read(generation()) {
+                continue;
             }
 
             // Clips an app marked private (password managers, text expanders)
-            // are dropped unread. The change-count baseline has already moved
-            // on, so they aren't picked up later either.
+            // are dropped unread.
             if has_private_marker(&pasteboard_types()) {
                 let setting = app
                     .try_state::<ClipboardDB>()
@@ -1028,5 +1062,36 @@ mod private_marker_tests {
                 "{found:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod change_gate_tests {
+    use super::{ChangeGate, READS_PER_CHANGE};
+
+    #[test]
+    fn reads_a_change_a_few_times_then_goes_quiet() {
+        let mut gate = ChangeGate::default();
+        for _ in 0..READS_PER_CHANGE {
+            assert!(gate.should_read(Some(1)));
+        }
+        assert!(!gate.should_read(Some(1)));
+        assert!(gate.should_read(Some(2)));
+    }
+
+    #[test]
+    fn always_reads_when_changes_cannot_be_detected() {
+        let mut gate = ChangeGate::default();
+        for _ in 0..10 {
+            assert!(gate.should_read(None));
+        }
+    }
+
+    #[test]
+    fn never_reads_what_was_copied_while_paused() {
+        let mut gate = ChangeGate::default();
+        gate.skip(Some(5));
+        assert!(!gate.should_read(Some(5)));
+        assert!(gate.should_read(Some(6)));
     }
 }

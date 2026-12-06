@@ -1,6 +1,8 @@
 #![allow(unexpected_cfgs)]
 mod autostart;
 mod clipboard;
+#[cfg(target_os = "linux")]
+mod wayland_watch;
 mod commands;
 mod crypto;
 mod db;

@@ -74,9 +74,12 @@ getrandom = "0.2"
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
 
-# Both are already in the tree through arboard; used to read privacy markers.
+# All already in the tree through arboard; used to read privacy markers and to
+# be told when the clipboard changes.
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = "0.9"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.25"

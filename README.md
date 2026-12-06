@@ -59,6 +59,7 @@ Based on upstream commit
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
 | Saving an image | Image and entry saved separately | Saved together |
+| Idle CPU with an image copied | Re-read several times a second (macOS aside) | Read only when the clipboard changes |
 | Sidebar labels | Centred | Aligned with their icons |
 | Coming from CopyQ | — | [Migration guide](docs/MIGRATING_FROM_COPYQ.md) |
 | Builds and updates | Upstream releases | This fork's releases, signed with its own key |
