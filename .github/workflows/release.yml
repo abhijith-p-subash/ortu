@@ -39,7 +39,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: install frontend dependencies
         run: npm install
@@ -66,3 +66,13 @@ jobs:
           releaseBody: "See [CHANGELOG.md](https://github.com/rafaelameijeiras/ortu/blob/main/CHANGELOG.md) for what changed, and the assets below to download this version."
           releaseDraft: true
           prerelease: false
+
+      # install.sh downloads this: the bare binary, linked to the system libraries.
+      - name: upload Linux binary
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cp src-tauri/target/release/ortu ortu-linux-x86_64
+          gh release upload "v$version" ortu-linux-x86_64 --clobber

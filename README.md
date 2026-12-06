@@ -84,6 +84,14 @@ Download the latest installer for your OS from the **[Releases page](https://git
 | Windows  | `.msi`, `.exe` (NSIS) |
 | Linux    | `.AppImage`, `.deb` |
 
+### Linux (Arch, Fedora and others)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh
+```
+
+Installs `~/.local/bin/ortu` and lists any missing dependency. Run it again to update.
+
 ### macOS Gatekeeper note (unsigned builds)
 
 If macOS reports the app is "damaged", clear the quarantine attribute:
@@ -149,7 +157,7 @@ window-rule {
 - Platform dependencies:
   - **macOS:** Xcode Command Line Tools
   - **Windows:** WebView2 Runtime + MSVC build tools
-  - **Linux:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libxdo-dev`
+  - **Linux:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`
   - **Linux on Wayland (runtime):** `wtype`, used to send the paste and copy shortcuts. On Linux, text is pasted with `Shift+Insert` and written to the primary selection too, so it also works in terminals
 
 ### Run in development
