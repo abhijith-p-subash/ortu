@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Groups with spaces in their name can be opened and searched.
+- Using a masked entry no longer records it again in clear, and the copy is
+  flagged so other clipboard histories skip it.
 
 ## [2.2.1] - 2026-12-06
 

@@ -46,6 +46,22 @@ fn skip_private_enabled(setting: Option<&str>) -> bool {
     setting != Some("0")
 }
 
+/// Hash of the secret Ortu last put on the clipboard itself. The listener skips
+/// it, otherwise using a masked entry would record it again in clear.
+static OWN_SECRET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn remember_own_secret(text: &str) {
+    if let Ok(mut own) = OWN_SECRET.lock() {
+        *own = Some(sha256_hex(text.trim().as_bytes()));
+    }
+}
+
+fn is_own_secret(text: &str) -> bool {
+    OWN_SECRET.lock().is_ok_and(|own| {
+        own.as_deref() == Some(sha256_hex(text.trim().as_bytes()).as_str())
+    })
+}
+
 /// SHA-256 of bytes as lowercase hex; used to content-address images.
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -664,6 +680,10 @@ pub fn start_listener(app: AppHandle) {
             }
 
             let normalized = text.trim().to_string();
+            if is_own_secret(&normalized) {
+                gate.done();
+                continue;
+            }
             let signature = format!("text:{}", normalized);
             if signature == last_signature {
                 gate.done();
@@ -1099,5 +1119,18 @@ mod change_gate_tests {
         gate.skip(Some(5));
         assert!(!gate.should_read(Some(5)));
         assert!(gate.should_read(Some(6)));
+    }
+}
+
+#[cfg(test)]
+mod own_secret_tests {
+    use super::{is_own_secret, remember_own_secret};
+
+    #[test]
+    fn a_secret_ortu_copied_is_recognised_when_it_comes_back() {
+        assert!(!is_own_secret("hunter2"));
+        remember_own_secret("  hunter2\n");
+        assert!(is_own_secret("hunter2"));
+        assert!(!is_own_secret("something else"));
     }
 }

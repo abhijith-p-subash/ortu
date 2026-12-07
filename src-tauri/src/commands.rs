@@ -560,14 +560,9 @@ pub fn copy_item_to_clipboard(app: AppHandle, id: i64) -> Result<(), String> {
         }
         _ => {
             // Sensitive items are stored encrypted; decrypt before copying.
-            let text = if crate::crypto::is_encrypted(&raw_content) {
-                let key = crate::crypto::get_or_create_key(&app)?;
-                crate::crypto::decrypt(&key, &raw_content)?
-            } else {
-                raw_content
-            };
-            let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-            clipboard.set_text(text).map_err(|e| e.to_string())?;
+            let secret = crate::crypto::is_encrypted(&raw_content);
+            let text = resolve_plaintext(&app, &raw_content)?;
+            put_text_on_clipboard(text, secret)?;
         }
     }
 
@@ -580,6 +575,30 @@ pub fn set_clipboard_text(text: String) -> Result<(), String> {
     use arboard::Clipboard;
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
     clipboard.set_text(text).map_err(|e| e.to_string())
+}
+
+/// Puts text on the clipboard. A secret is flagged so clipboard histories,
+/// Ortu's own included, leave it out.
+fn put_text_on_clipboard(text: String, secret: bool) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    if !secret {
+        return clipboard.set_text(text).map_err(|e| e.to_string());
+    }
+
+    crate::clipboard::remember_own_secret(&text);
+    let set = clipboard.set();
+    #[cfg(target_os = "linux")]
+    let set = arboard::SetExtLinux::exclude_from_history(set);
+    #[cfg(target_os = "macos")]
+    let set = arboard::SetExtApple::exclude_from_history(set);
+    #[cfg(target_os = "windows")]
+    let set = {
+        use arboard::SetExtWindows;
+        set.exclude_from_monitoring()
+            .exclude_from_history()
+            .exclude_from_cloud()
+    };
+    set.text(text).map_err(|e| e.to_string())
 }
 
 /// Returns the plaintext for stored content, decrypting it if it's a sensitive
@@ -597,17 +616,15 @@ fn resolve_plaintext(app: &AppHandle, raw: &str) -> Result<String, String> {
 /// (uppercase, json_pretty, base64_encode, …). Powers "Copy as / paste as".
 #[tauri::command]
 pub fn copy_as(app: AppHandle, id: i64, transform: String) -> Result<(), String> {
-    use arboard::Clipboard;
     let db = app.state::<ClipboardDB>();
     let (content_type, raw) = db.get_item_payload(id).map_err(|e| e.to_string())?;
     if content_type != "text" {
         return Err("Transforms apply to text items only".to_string());
     }
+    let secret = crate::crypto::is_encrypted(&raw);
     let plain = resolve_plaintext(&app, &raw)?;
     let out = transform_content(plain, transform)?;
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(out).map_err(|e| e.to_string())?;
-    Ok(())
+    put_text_on_clipboard(out, secret)
 }
 
 /// Marks an item sensitive (encrypts its content + masks it) or clears the flag
