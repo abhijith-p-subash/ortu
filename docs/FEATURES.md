@@ -104,7 +104,8 @@ Pinned items and items in a user group are **always** kept. See
   (AES-256-GCM) and keeps them out of history, search and the type filters. Copying
   one of those texts again does not record it. The key is a file next to the
   database, readable only by your user: it protects the database and backups, not
-  against someone using your session. Backups can only be read with that key.
+  against someone using your session. Backups can only be read with that key. A
+  clear copy that you pinned or put in another group is left as it is.
 - **Hide grouped entries** (optional). History and its search show only entries
   in none of your groups; each group keeps and searches its own.
 - **Auto-start on login.** On by default; **Start at login** in Settings removes

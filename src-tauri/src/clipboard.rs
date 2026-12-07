@@ -62,6 +62,12 @@ fn is_own_secret(text: &str) -> bool {
     })
 }
 
+/// Whether `text` is a secret that must never be recorded in clear: one Ortu
+/// just copied itself, or one kept in a secure group.
+pub fn is_protected(app: &AppHandle, text: &str) -> bool {
+    is_own_secret(text) || is_secured(app, text)
+}
+
 fn is_secured(app: &AppHandle, text: &str) -> bool {
     let Some(db) = app.try_state::<ClipboardDB>() else {
         return false;
@@ -691,12 +697,8 @@ pub fn start_listener(app: AppHandle) {
             }
 
             let normalized = text.trim().to_string();
-            if is_own_secret(&normalized) {
-                gate.done();
-                continue;
-            }
-            // Already kept in a secure group: don't list it in clear again.
-            if is_secured(&app, &normalized) {
+            // A secret must not be listed again in clear.
+            if is_protected(&app, &normalized) {
                 gate.done();
                 continue;
             }

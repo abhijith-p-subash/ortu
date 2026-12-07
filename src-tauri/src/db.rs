@@ -1385,16 +1385,27 @@ impl ClipboardDB {
                 "UPDATE history SET raw_content = ?1, is_sensitive = 1 WHERE id = ?2",
                 params![sealed, id],
             )?;
-            tx.execute(
-                "DELETE FROM history
-                 WHERE content_type = 'text' AND TRIM(raw_content) = TRIM(?1) AND is_permanent = 0
+        }
+        // Compared here because SQL TRIM only strips spaces.
+        let secrets: std::collections::HashSet<&str> =
+            clear.iter().map(|(_, text)| text.trim()).collect();
+        let loose: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, raw_content FROM history
+                 WHERE content_type = 'text' AND is_permanent = 0
                    AND NOT EXISTS (
                        SELECT 1 FROM item_groups ig
                        JOIN groups g ON g.id = ig.group_id
                        WHERE ig.item_id = history.id AND g.is_system = 0
                    )",
-                params![text],
             )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_>>()?
+        };
+        for (id, text) in &loose {
+            if secrets.contains(text.trim()) {
+                tx.execute("DELETE FROM history WHERE id = ?1", params![id])?;
+            }
         }
         tx.commit()?;
         // Rewrite the search index and empty the write-ahead log, which would
@@ -1639,7 +1650,18 @@ impl ClipboardDB {
             )?;
 
             // For checking existence in Merge mode
-            let mut check_stmt = tx.prepare("SELECT id FROM history WHERE raw_content = ?1")?;
+            // Same text under another label is another entry (two accounts may
+            // share a password); an unlabelled copy takes the incoming label.
+            let mut check_stmt = tx.prepare(
+                "SELECT id FROM history
+                 WHERE raw_content = ?1 AND (?2 = '' OR IFNULL(description, '') IN (?2, ''))
+                 ORDER BY IFNULL(description, '') = ?2 DESC
+                 LIMIT 1",
+            )?;
+            let mut label_stmt = tx.prepare(
+                "UPDATE history SET description = ?2
+                 WHERE id = ?1 AND IFNULL(description, '') = '' AND ?2 != ''",
+            )?;
 
             let mut group_stmt = tx.prepare(
                 "INSERT OR IGNORE INTO item_groups (item_id, group_id) 
@@ -1651,10 +1673,12 @@ impl ClipboardDB {
 
                 if mode == "merge" {
                     // Check if exists
-                    let exists: Result<i64> =
-                        check_stmt.query_row(params![item.raw_content], |row| row.get(0));
+                    let label = item.description.as_deref().unwrap_or("");
+                    let exists: Result<i64> = check_stmt
+                        .query_row(params![item.raw_content, label], |row| row.get(0));
                     if let Ok(existing_id) = exists {
                         item_id = existing_id;
+                        label_stmt.execute(params![existing_id, label])?;
                     }
                 }
 
@@ -1860,6 +1884,40 @@ mod tests {
         db.seal_secure_items(&KEY).unwrap();
         assert!(db.get_item_payload(duplicate).is_err());
         assert!(crate::crypto::is_encrypted(&stored(&db, copy)));
+    }
+
+    #[test]
+    fn securing_removes_loose_duplicates_that_differ_only_in_surrounding_whitespace() {
+        let db = memory_db();
+        let duplicate = add_text(&db, "hunter2-password");
+        secured(&db, "hunter2-password\r\n", "");
+        assert!(db.get_item_payload(duplicate).is_err());
+    }
+
+    #[test]
+    fn merging_keeps_entries_that_share_a_text_but_not_a_label() {
+        let db = memory_db();
+        let unlabelled = add_text(&db, "shared-password");
+        let item = |label: &str| format!(
+            r#"{{"id": 0, "content_type": "text", "raw_content": "shared-password", "category": null, "groups": ["Pass"], "is_permanent": false, "created_at": "2026-12-06 21:43:53", "description": "{label}", "is_manual": false, "is_sensitive": false}}"#
+        );
+        db.restore_from_json(
+            &format!(
+                r#"{{"history": [{}, {}, {}], "groups": [{{"id": 0, "name": "Pass", "is_system": false}}], "exported_at": "2026-12-06 21:43:55"}}"#,
+                item("mail"), item("bank"), item("bank")
+            ),
+            "merge",
+        )
+        .unwrap();
+        let mut labels: Vec<_> = db
+            .query_history(Some("category:Pass".into()), false, true)
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.description.unwrap_or_default(), i.id == unlabelled))
+            .collect();
+        labels.sort();
+        // The unlabelled copy takes the first label instead of being doubled.
+        assert_eq!(labels, [("bank".to_string(), false), ("mail".to_string(), true)]);
     }
 
     #[test]

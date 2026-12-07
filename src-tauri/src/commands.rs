@@ -857,7 +857,8 @@ pub async fn copy_selection_to_stack(app: AppHandle) -> Result<bool, String> {
         let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
         clipboard.get_text().map_err(|e| e.to_string())?
     };
-    if text.trim().is_empty() {
+    // Nothing may have been selected, leaving a secret on the clipboard.
+    if text.trim().is_empty() || crate::clipboard::is_protected(&app, text.trim()) {
         return Ok(false);
     }
 
@@ -1044,8 +1045,11 @@ pub fn add_manual_item(
     group_name: Option<String>,
 ) -> Result<i64, String> {
     let db = app.state::<ClipboardDB>();
-    db.add_manual_item(content, description, group_name)
-        .map_err(|e| e.to_string())
+    let id = db
+        .add_manual_item(content, description, group_name)
+        .map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)?;
+    Ok(id)
 }
 
 #[tauri::command]
