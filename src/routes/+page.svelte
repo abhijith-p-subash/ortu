@@ -18,6 +18,7 @@
   let history = $state<ClipboardItem[]>([]);
   let allItems = $state<ClipboardItem[]>([]); // unfiltered, for sidebar counts
   let hideGrouped = $state(false);
+  let secureGroups = $state<string[]>([]);
   let groups = $state<string[]>([]);
   let searchQuery = $state("");
   let selectedIndex = $state(0);
@@ -211,14 +212,16 @@
 
   // ── Derived: sidebar counts ────────────────────────────
   let sidebarCounts = $derived.by(() => {
-    // "All History" counts what it lists; the rest count everything.
+    // Secure entries only count in their own group. "All History" counts what
+    // it lists; the type filters also include grouped entries.
+    const open = allItems.filter(i => !i.groups?.some(g => secureGroups.includes(g)));
     const all    = hideGrouped
-      ? allItems.filter(i => !i.groups?.some(g => groups.includes(g))).length
-      : allItems.length;
-    const url    = allItems.filter(i => i.category === "URL").length;
-    const text   = allItems.filter(i => i.category === "Text").length;
-    const files  = allItems.filter(i => i.content_type === "files").length;
-    const images = allItems.filter(i => i.content_type === "image").length;
+      ? open.filter(i => !i.groups?.some(g => groups.includes(g))).length
+      : open.length;
+    const url    = open.filter(i => i.category === "URL").length;
+    const text   = open.filter(i => i.category === "Text").length;
+    const files  = open.filter(i => i.content_type === "files").length;
+    const images = open.filter(i => i.content_type === "image").length;
     const groupCounts: Record<string, number> = {};
     for (const g of groups) {
       groupCounts[g] = allItems.filter(i => i.groups?.includes(g)).length;
@@ -437,8 +440,18 @@
     try {
       const data = (await invoke("get_history", { search: null, includeGrouped: true })) as ClipboardItem[];
       hideGrouped = (await invoke("get_setting", { key: "hide_grouped_entries" })) === "1";
+      secureGroups = (await invoke("get_secure_groups")) as string[];
       allItems = data;
     } catch { /* non-critical */ }
+  }
+
+  async function toggleSecureGroup(name: string) {
+    const secure = !secureGroups.includes(name);
+    try {
+      await invoke("set_group_secure", { name, secure });
+      showToast(secure ? "Group encrypted and kept out of history" : "Group is no longer secure", "success");
+    } catch (e) { showToast("Failed: " + e, "error"); }
+    await refreshAll();
   }
 
   async function loadGroups() {
@@ -1103,11 +1116,22 @@
                 onclick={() => { selectedGroup = group; }}
               >
                 <span class="block truncate flex-1">{group}</span>
+                {#if secureGroups.includes(group)}
+                  <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="ml-1.5 shrink-0 text-accent" aria-label="Secure group"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                {/if}
                 {#if sidebarCounts.groups[group] !== undefined && sidebarCounts.groups[group] > 0}
                   <span class="text-[10px] text-fg/30 tabular-nums ml-1.5 shrink-0">{sidebarCounts.groups[group]}</span>
                 {/if}
               </button>
               <div class="flex opacity-0 group-hover/g:opacity-100 pr-0.5 gap-px transition-opacity">
+                <button
+                  onclick={() => toggleSecureGroup(group)}
+                  title={secureGroups.includes(group) ? "Stop keeping this group secure" : "Make secure: encrypt and keep out of history"}
+                  aria-label="Toggle secure group"
+                  class="h-5 w-5 flex items-center justify-center rounded text-fg/35 hover:text-accent"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </button>
                 <button onclick={() => { editingGroup = group; editGroupName = group; }} class="p-1 text-fg/38 hover:text-fg/80 rounded transition-colors" title="Rename">
                   <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </button>

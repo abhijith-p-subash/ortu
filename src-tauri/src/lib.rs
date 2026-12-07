@@ -260,6 +260,11 @@ pub fn run() {
                 == Some("1");
             app.manage(CapturePaused(Arc::new(AtomicBool::new(initially_paused))));
 
+            // Finishes any encryption a previous run could not complete.
+            if let Err(e) = commands::seal_secure_groups(app.handle()) {
+                log::error!("Could not encrypt secure groups: {e}");
+            }
+
             // ---------------- GLOBAL SHORTCUT REGISTRATION ----------------
             let failed = register_global_shortcuts(app.handle());
             if failed.is_empty() {
@@ -379,6 +384,8 @@ pub fn run() {
             commands::set_item_sensitive,
             commands::reveal_item,
             commands::get_setting,
+            commands::get_secure_groups,
+            commands::set_group_secure,
             commands::set_setting,
             commands::get_shortcuts,
             commands::get_default_shortcuts,

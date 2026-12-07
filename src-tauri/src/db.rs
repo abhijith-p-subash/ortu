@@ -31,6 +31,8 @@ pub struct Group {
     pub id: i64,
     pub name: String,
     pub is_system: bool,
+    #[serde(default)]
+    pub is_secure: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -127,7 +129,8 @@ impl ClipboardDB {
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -8000;
              PRAGMA mmap_size = 268435456;
-             PRAGMA wal_autocheckpoint = 256;",
+             PRAGMA wal_autocheckpoint = 256;
+             PRAGMA secure_delete = ON;",
         )?;
 
         conn.execute(
@@ -231,6 +234,7 @@ impl ClipboardDB {
         let _ = conn.execute("ALTER TABLE history ADD COLUMN description TEXT", []);
         let _ = conn.execute("ALTER TABLE history ADD COLUMN is_manual BOOLEAN DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE history ADD COLUMN is_sensitive BOOLEAN DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE groups ADD COLUMN is_secure BOOLEAN DEFAULT 0", []);
 
         // Migrate existing categories into groups table
         conn.execute(
@@ -726,18 +730,32 @@ impl ClipboardDB {
 
     /// History as the user sees it: with `hide_grouped_entries` on, anything in
     /// one of their groups is left out unless a group or type filter is used.
+    /// Secure groups never show outside themselves.
     pub fn get_history(&self, search: Option<String>) -> Result<Vec<ClipboardItem>> {
         let hide = self.get_setting("hide_grouped_entries")?.as_deref() == Some("1");
-        self.query_history(search, hide)
+        self.query_history(search, hide, true)
     }
 
     pub fn query_history(
         &self,
         search: Option<String>,
         hide_grouped: bool,
+        hide_secure: bool,
     ) -> Result<Vec<ClipboardItem>> {
+        let not_secure = |table: &str| {
+            if !hide_secure {
+                return "1".to_string();
+            }
+            format!(
+                "NOT EXISTS (
+                    SELECT 1 FROM item_groups sig
+                    JOIN groups sg ON sig.group_id = sg.id
+                    WHERE sig.item_id = {table}.id AND sg.is_secure = 1
+                )"
+            )
+        };
         // Applied in SQL so that hidden rows don't count against the LIMIT.
-        let visible = if hide_grouped {
+        let ungrouped = if hide_grouped {
             "NOT EXISTS (
                 SELECT 1 FROM item_groups ig
                 JOIN groups g ON ig.group_id = g.id
@@ -746,6 +764,8 @@ impl ClipboardDB {
         } else {
             "1"
         };
+        let visible = format!("{ungrouped} AND {}", not_secure("history"));
+        let typed = not_secure("h");
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut stmt;
         let mut rows;
@@ -760,49 +780,49 @@ impl ClipboardDB {
                 let search_pattern = format!("%{}%", search_term);
 
                 if group_name.eq_ignore_ascii_case("text") {
-                    stmt = conn.prepare(
+                    stmt = conn.prepare(&format!(
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
-                         WHERE h.content_type = 'text' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
+                         WHERE {typed} AND h.content_type = 'text' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
-                         LIMIT 100",
-                    )?;
+                         LIMIT 100"
+                    ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else if group_name.eq_ignore_ascii_case("images") {
-                    stmt = conn.prepare(
+                    stmt = conn.prepare(&format!(
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
-                         WHERE h.content_type = 'image' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
+                         WHERE {typed} AND h.content_type = 'image' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
-                         LIMIT 100",
-                    )?;
+                         LIMIT 100"
+                    ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else if group_name.eq_ignore_ascii_case("files") {
-                    stmt = conn.prepare(
+                    stmt = conn.prepare(&format!(
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
-                         WHERE h.content_type = 'files' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
+                         WHERE {typed} AND h.content_type = 'files' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
-                         LIMIT 100",
-                    )?;
+                         LIMIT 100"
+                    ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else if group_name.eq_ignore_ascii_case("url")
                     || group_name.eq_ignore_ascii_case("urls")
                 {
-                    stmt = conn.prepare(
+                    stmt = conn.prepare(&format!(
                         "SELECT DISTINCT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
                          LEFT JOIN item_groups ig ON h.id = ig.item_id
                          LEFT JOIN groups g ON ig.group_id = g.id
-                         WHERE (
+                         WHERE {typed} AND (
                             g.name = 'URL'
                             OR h.raw_content LIKE 'http://%'
                             OR h.raw_content LIKE 'https://%'
                             OR h.raw_content LIKE 'ftp://%'
                          ) AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
-                         LIMIT 100",
-                    )?;
+                         LIMIT 100"
+                    ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else {
                     stmt = conn.prepare(
@@ -810,7 +830,9 @@ impl ClipboardDB {
                          FROM history h
                          JOIN item_groups ig ON h.id = ig.item_id
                          JOIN groups g ON ig.group_id = g.id
-                         WHERE g.name = ?1 AND (h.raw_content LIKE ?2 OR h.description LIKE ?2)
+                         WHERE g.name = ?1
+                           AND ((COALESCE(h.is_sensitive, 0) = 0 AND h.raw_content LIKE ?2)
+                                OR h.description LIKE ?2)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
                          LIMIT 100",
                     )?;
@@ -1289,6 +1311,118 @@ impl ClipboardDB {
         Ok(())
     }
 
+    // --- Secure groups: encrypted entries that stay inside the group ---
+
+    pub fn secure_groups(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut stmt = conn.prepare("SELECT name FROM groups WHERE is_secure = 1 ORDER BY name")?;
+        let names = stmt.query_map([], |row| row.get(0))?;
+        names.collect()
+    }
+
+    pub fn set_group_secure(&self, name: &str, secure: bool) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        conn.execute(
+            "UPDATE groups SET is_secure = ?1 WHERE name = ?2 AND is_system = 0",
+            params![secure, name],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a group holds entries that cannot be encrypted (images, files).
+    pub fn group_has_non_text(&self, name: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM history h
+                 JOIN item_groups ig ON ig.item_id = h.id
+                 JOIN groups g ON g.id = ig.group_id
+                 WHERE g.name = ?1 AND h.content_type != 'text'
+             )",
+            params![name],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn in_secure_group(&self, item_id: i64) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM item_groups ig
+                 JOIN groups g ON g.id = ig.group_id
+                 WHERE ig.item_id = ?1 AND g.is_secure = 1
+             )",
+            params![item_id],
+            |row| row.get(0),
+        )
+    }
+
+    /// Encrypts every clear text entry of a secure group, drops loose clear
+    /// duplicates of them and purges the old text from the database files.
+    pub fn seal_secure_items(&self, key: &[u8; 32]) -> Result<()> {
+        let mut conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let tx = conn.transaction()?;
+        let clear: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT h.id, h.raw_content FROM history h
+                 WHERE h.content_type = 'text' AND h.raw_content NOT LIKE 'enc:v1:%'
+                   AND EXISTS (
+                       SELECT 1 FROM item_groups ig
+                       JOIN groups g ON g.id = ig.group_id
+                       WHERE ig.item_id = h.id AND g.is_secure = 1
+                   )",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_>>()?
+        };
+        if clear.is_empty() {
+            return Ok(());
+        }
+        for (id, text) in &clear {
+            let sealed = crate::crypto::encrypt(key, text)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+            tx.execute(
+                "UPDATE history SET raw_content = ?1, is_sensitive = 1 WHERE id = ?2",
+                params![sealed, id],
+            )?;
+            tx.execute(
+                "DELETE FROM history
+                 WHERE content_type = 'text' AND TRIM(raw_content) = TRIM(?1) AND is_permanent = 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM item_groups ig
+                       JOIN groups g ON g.id = ig.group_id
+                       WHERE ig.item_id = history.id AND g.is_system = 0
+                   )",
+                params![text],
+            )?;
+        }
+        tx.commit()?;
+        // Rewrite the search index and empty the write-ahead log, which would
+        // otherwise still hold the clear text.
+        let _ = conn.execute("INSERT INTO history_fts(history_fts) VALUES('optimize')", []);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+
+    /// Whether `text` is already kept in a secure group.
+    pub fn is_secured_text(&self, text: &str, key: &[u8; 32]) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut stmt = conn.prepare(
+            "SELECT h.raw_content FROM history h
+             JOIN item_groups ig ON ig.item_id = h.id
+             JOIN groups g ON g.id = ig.group_id
+             WHERE g.is_secure = 1",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let stored: String = row.get(0)?;
+            if crate::crypto::decrypt(key, &stored).is_ok_and(|clear| clear.trim() == text.trim()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn get_categories(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut stmt =
@@ -1430,14 +1564,14 @@ impl ClipboardDB {
             if !groups.is_empty() {
                 let placeholders: Vec<String> = groups.iter().map(|_| "?".to_string()).collect();
                 format!(
-                    "SELECT id, name, is_system FROM groups WHERE name IN ({})",
+                    "SELECT id, name, is_system, COALESCE(is_secure, 0) FROM groups WHERE name IN ({})",
                     placeholders.join(",")
                 )
             } else {
-                "SELECT id, name, is_system FROM groups".to_string()
+                "SELECT id, name, is_system, COALESCE(is_secure, 0) FROM groups".to_string()
             }
         } else {
-            "SELECT id, name, is_system FROM groups".to_string()
+            "SELECT id, name, is_system, COALESCE(is_secure, 0) FROM groups".to_string()
         };
 
         let mut stmt_grp = conn.prepare(&group_sql)?;
@@ -1453,6 +1587,7 @@ impl ClipboardDB {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 is_system: row.get(2)?,
+                is_secure: row.get(3)?,
             })
         })?;
         let groups: Vec<Group> = groups_iter.collect::<Result<_, _>>()?;
@@ -1486,8 +1621,13 @@ impl ClipboardDB {
             let mut stmt =
                 tx.prepare("INSERT OR IGNORE INTO groups (name, is_system) VALUES (?1, ?2)")?;
 
+            let mut secure =
+                tx.prepare("UPDATE groups SET is_secure = 1 WHERE name = ?1 AND is_system = 0")?;
             for group in backup.groups {
                 stmt.execute(params![group.name, group.is_system])?;
+                if group.is_secure {
+                    secure.execute(params![group.name])?;
+                }
             }
         }
 
@@ -1636,7 +1776,7 @@ mod tests {
         assert_eq!(listed(&db, Some("category:Work deploy")), [grouped]);
         assert_eq!(listed(&db, Some("category:Text")), [loose, grouped, classified]);
         // The sidebar still needs everything to count each group.
-        assert_eq!(db.query_history(None, false).unwrap().len(), 3);
+        assert_eq!(db.query_history(None, false, false).unwrap().len(), 3);
     }
 
     #[test]
@@ -1658,6 +1798,101 @@ mod tests {
         assert_eq!(listed(&db, Some("category:Work Servers nothing")), Vec::<i64>::new());
         // A shorter group name that is a prefix of it still works on its own.
         assert_eq!(listed(&db, Some("category:Work deploy")), [grouped]);
+    }
+
+    const KEY: [u8; 32] = [7; 32];
+
+    fn add_text(db: &ClipboardDB, content: &str) -> i64 {
+        db.insert_auto_grouped_content("text", content.to_string(), vec![], false)
+            .unwrap()
+    }
+
+    fn stored(db: &ClipboardDB, id: i64) -> String {
+        db.get_item_payload(id).unwrap().1
+    }
+
+    fn secured(db: &ClipboardDB, content: &str, label: &str) -> i64 {
+        let id = labelled(db, "text", content, label);
+        db.add_to_group(id, "Safe".to_string()).unwrap();
+        db.set_group_secure("Safe", true).unwrap();
+        db.seal_secure_items(&KEY).unwrap();
+        id
+    }
+
+    #[test]
+    fn entries_of_a_secure_group_are_encrypted_and_only_listed_inside_it() {
+        let db = memory_db();
+        let loose = add_text(&db, "deploy loose");
+        let secret = secured(&db, "hunter2-password", "deploy server");
+
+        assert!(crate::crypto::is_encrypted(&stored(&db, secret)));
+        assert_eq!(crate::crypto::decrypt(&KEY, &stored(&db, secret)).unwrap(), "hunter2-password");
+        assert_eq!(listed(&db, None), [loose]);
+        assert_eq!(listed(&db, Some("deploy")), [loose]);
+        assert_eq!(listed(&db, Some("--")), Vec::<i64>::new());
+        assert_eq!(listed(&db, Some("category:Text")), [loose]);
+        assert_eq!(listed(&db, Some("category:Safe")), [secret]);
+        assert_eq!(listed(&db, Some("category:Safe server")), [secret]);
+        // The ciphertext is not searchable.
+        assert_eq!(listed(&db, Some("category:Safe enc")), Vec::<i64>::new());
+        assert_eq!(db.secure_groups().unwrap(), ["Safe"]);
+    }
+
+    #[test]
+    fn copying_a_secured_text_again_is_recognised() {
+        let db = memory_db();
+        secured(&db, "  hunter2-password\n", "");
+        assert!(db.is_secured_text("hunter2-password", &KEY).unwrap());
+        assert!(!db.is_secured_text("something else", &KEY).unwrap());
+    }
+
+    #[test]
+    fn securing_removes_loose_clear_duplicates() {
+        let db = memory_db();
+        let duplicate = add_text(&db, "hunter2-password");
+        // Same text saved a second time, as an import would do.
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO history (content_type, raw_content) VALUES ('text', 'hunter2-password')", [],
+        ).unwrap();
+        let copy: i64 = db.conn.lock().unwrap().last_insert_rowid();
+        db.add_to_group(copy, "Safe".to_string()).unwrap();
+        db.set_group_secure("Safe", true).unwrap();
+        db.seal_secure_items(&KEY).unwrap();
+        assert!(db.get_item_payload(duplicate).is_err());
+        assert!(crate::crypto::is_encrypted(&stored(&db, copy)));
+    }
+
+    #[test]
+    fn securing_leaves_no_clear_text_in_the_database_files() {
+        let dir = std::env::temp_dir().join(format!("ortu-seal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("seal.db");
+        let db = ClipboardDB::from_connection(Connection::open(&path).unwrap()).unwrap();
+        secured(&db, "zebrafish-quartz-passphrase", "label");
+        let leaked = ["seal.db", "seal.db-wal"].iter().any(|name| {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+            let found = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+            found(b"zebrafish") || found(b"quartz") || found(b"passphrase")
+        });
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!leaked, "clear text left on disk");
+    }
+
+    #[test]
+    fn a_restored_backup_keeps_its_secure_groups() {
+        let db = memory_db();
+        db.restore_from_json(
+            r#"{"history": [{"id": 0, "content_type": "text", "raw_content": "imported-secret", "category": null, "groups": ["Pass"], "is_permanent": false, "created_at": "2026-12-06 21:43:53", "description": "mail", "is_manual": false, "is_sensitive": false}], "groups": [{"id": 0, "name": "Pass", "is_system": false, "is_secure": true}], "exported_at": "2026-12-06 21:43:55"}"#,
+            "merge",
+        )
+        .unwrap();
+        db.seal_secure_items(&KEY).unwrap();
+        assert_eq!(db.secure_groups().unwrap(), ["Pass"]);
+        assert_eq!(listed(&db, None), Vec::<i64>::new());
+        let inside = listed(&db, Some("category:Pass"));
+        assert!(crate::crypto::is_encrypted(&stored(&db, inside[0])));
+        assert!(db.get_all_data_json(None).unwrap().contains("\"is_secure\": true"));
     }
 
     #[test]

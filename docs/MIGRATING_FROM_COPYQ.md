@@ -18,8 +18,11 @@ to a file that Ortu can import. It only reads from CopyQ.
 
 The exported file is **plain text**. A tab called `Pass` is skipped by default and
 never read. Edit `SKIP_TABS` at the top of the script to match your own password
-tabs **before** running it. Entries imported into Ortu are not encrypted: mark
-them as sensitive by hand if you decide to bring any over.
+tabs **before** running it.
+
+To bring one over, move its name from `SKIP_TABS` to `SECURE_TABS`: it arrives as
+a [secure group](FEATURES.md), encrypted on import. The exported file still holds
+it in clear until you delete it. Other tabs are not encrypted.
 
 ## Steps
 

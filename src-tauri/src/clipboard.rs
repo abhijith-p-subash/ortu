@@ -62,6 +62,17 @@ fn is_own_secret(text: &str) -> bool {
     })
 }
 
+fn is_secured(app: &AppHandle, text: &str) -> bool {
+    let Some(db) = app.try_state::<ClipboardDB>() else {
+        return false;
+    };
+    if db.secure_groups().map_or(true, |groups| groups.is_empty()) {
+        return false;
+    }
+    crate::crypto::get_or_create_key(app)
+        .is_ok_and(|key| db.is_secured_text(text, &key).unwrap_or(false))
+}
+
 /// SHA-256 of bytes as lowercase hex; used to content-address images.
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -681,6 +692,11 @@ pub fn start_listener(app: AppHandle) {
 
             let normalized = text.trim().to_string();
             if is_own_secret(&normalized) {
+                gate.done();
+                continue;
+            }
+            // Already kept in a secure group: don't list it in clear again.
+            if is_secured(&app, &normalized) {
                 gate.done();
                 continue;
             }

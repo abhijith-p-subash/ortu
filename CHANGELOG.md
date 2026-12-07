@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.2.2] - 2026-12-07
 
 ### Added
+- Secure groups: encrypted entries that never show outside their group.
 - Max items: a 10,000 option and a custom value.
 - Setting to hide entries that are in your groups from the history and its
   search. Group and type filters are unaffected.
 
 ### Fixed
 - The Linux installer adds the application icon to the launcher.
+- Windows Start menu and desktop shortcuts pointed at a file that does not exist.
 - Groups with spaces in their name can be opened and searched.
 - Using a masked entry no longer records it again in clear, and the copy is
   flagged so other clipboard histories skip it.

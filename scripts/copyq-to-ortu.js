@@ -4,6 +4,11 @@
 // Tabs that are never read. Keep password tabs here.
 var SKIP_TABS = ['Pass'];
 
+// Tabs imported as secure groups: Ortu encrypts them on import. To bring a
+// password tab over, move it from SKIP_TABS to this list. The exported file
+// still holds it in clear, so delete the file right after importing.
+var SECURE_TABS = [];
+
 // CopyQ's main history tab: its items stay ungrouped.
 var HISTORY_TAB = '&clipboard';
 
@@ -28,7 +33,10 @@ for (var t = 0; t < tabs.length; ++t) {
 
     var group = name === HISTORY_TAB ? null : name.replace(/&/g, '');
     if (group)
-        groups.push({ id: 0, name: group, is_system: false });
+        groups.push({
+            id: 0, name: group, is_system: false,
+            is_secure: SECURE_TABS.indexOf(name) !== -1
+        });
 
     tab(name);
     for (var row = 0; row < size(); ++row) {

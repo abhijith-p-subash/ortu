@@ -60,6 +60,7 @@ Based on upstream commit
 | Groups with spaces in their name | Showed nothing | Work |
 | Max items choices | Unlimited, 500, 1,000, 5,000 | Also 10,000 and a custom number |
 | Using a masked entry | Recorded again in clear | Not recorded, and flagged as confidential |
+| Secure groups | — | Encrypted, and never shown outside the group |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
 | Saving an image | Image and entry saved separately | Saved together |

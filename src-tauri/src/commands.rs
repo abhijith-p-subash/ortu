@@ -51,7 +51,7 @@ pub fn get_history(app: AppHandle, search: Option<String>,
     let db = app.state::<ClipboardDB>();
     // The sidebar counts entries per group, so it asks for everything.
     if include_grouped == Some(true) {
-        return db.query_history(search, false).map_err(|e| e.to_string());
+        return db.query_history(search, false, false).map_err(|e| e.to_string());
     }
     db.get_history(search).map_err(|e| e.to_string())
 }
@@ -71,14 +71,57 @@ pub fn toggle_permanent(app: AppHandle, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn set_category(app: AppHandle, id: i64, category: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    db.set_category(id, category).map_err(|e| e.to_string())
+    check_fits_group(&db, id, &category)?;
+    db.set_category(id, category).map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
 pub fn add_to_group(app: AppHandle, item_id: i64, group_name: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
+    check_fits_group(&db, item_id, &group_name)?;
     db.add_to_group(item_id, group_name)
+        .map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
+}
+
+/// Images and files cannot be encrypted, so secure groups only take text.
+fn check_fits_group(db: &ClipboardDB, item_id: i64, group: &str) -> Result<(), String> {
+    let secure = db.secure_groups().map_err(|e| e.to_string())?;
+    if !secure.iter().any(|name| name == group) {
+        return Ok(());
+    }
+    match db.get_item_payload(item_id).map_err(|e| e.to_string())?.0.as_str() {
+        "text" => Ok(()),
+        _ => Err("Only text can go into a secure group".to_string()),
+    }
+}
+
+/// Encrypts whatever has just landed in a secure group.
+pub fn seal_secure_groups(app: &AppHandle) -> Result<(), String> {
+    let db = app.state::<ClipboardDB>();
+    if db.secure_groups().map_err(|e| e.to_string())?.is_empty() {
+        return Ok(());
+    }
+    let key = crate::crypto::get_or_create_key(app)?;
+    db.seal_secure_items(&key).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_secure_groups(app: AppHandle) -> Result<Vec<String>, String> {
+    app.state::<ClipboardDB>()
+        .secure_groups()
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_group_secure(app: AppHandle, name: String, secure: bool) -> Result<(), String> {
+    let db = app.state::<ClipboardDB>();
+    if secure && db.group_has_non_text(&name).map_err(|e| e.to_string())? {
+        return Err("Remove images and files from this group first".to_string());
+    }
+    db.set_group_secure(&name, secure).map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
@@ -120,7 +163,8 @@ pub async fn import_group(app: AppHandle, name: String, path: String) -> Result<
     let validated_path = validate_path(&path)?;
     let db = app.state::<ClipboardDB>();
     db.import_group(name, validated_path)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
@@ -141,7 +185,8 @@ pub async fn restore_data(app: AppHandle, path: String, mode: String) -> Result<
     let db = app.state::<ClipboardDB>();
     let json = std::fs::read_to_string(validated_path).map_err(|e| e.to_string())?;
     db.restore_from_json(&json, &mode)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
@@ -642,6 +687,9 @@ pub fn set_item_sensitive(app: AppHandle, id: i64, sensitive: bool) -> Result<()
         let enc = crate::crypto::encrypt(&key, &raw_content)?;
         db.set_raw_and_sensitive(id, &enc, true).map_err(|e| e.to_string())?;
     } else {
+        if db.in_secure_group(id).map_err(|e| e.to_string())? {
+            return Err("This entry is in a secure group; remove it from the group first".to_string());
+        }
         let plain = if crate::crypto::is_encrypted(&raw_content) {
             crate::crypto::decrypt(&key, &raw_content)?
         } else {
@@ -1012,7 +1060,8 @@ pub fn update_item(
     }
     let db = app.state::<ClipboardDB>();
     db.update_item(id, content, description)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
