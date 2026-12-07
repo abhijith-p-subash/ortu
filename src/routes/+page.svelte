@@ -14,7 +14,7 @@
   import Toaster from "$lib/Toaster.svelte";
   import ConfirmDialog from "$lib/ConfirmDialog.svelte";
   import ClipPreview from "$lib/ClipPreview.svelte";
-  import { jumpTarget, needsDeleteConfirm, pageSize } from "$lib/list";
+  import { jumpTarget, needsDeleteConfirm, pageSize, dropRepeat } from "$lib/list";
   import "../app.css";
 
   // ── Core state ─────────────────────────────────────────
@@ -713,10 +713,12 @@
     if (e.key === "Escape") invoke("close_window");
     else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       selectedIndex = (selectedIndex + 1) % (displayHistory.length || 1);
       scrollIntoView();
     } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       selectedIndex = (selectedIndex - 1 + (displayHistory.length || 1)) % (displayHistory.length || 1);
       scrollIntoView();
     } else if (e.key === "Enter") {
@@ -744,11 +746,19 @@
 
   function scrollIntoView() {
     if (!container) return;
-    container.querySelector(`[data-index="${selectedIndex}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    container.querySelector(`[data-index="${selectedIndex}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
   // ── Effects ────────────────────────────────────────────
   $effect(() => { if (selectedIndex !== undefined) scrollIntoView(); });
+
+  // A new group starts at the top: the list must not keep the previous one's
+  // scroll position or selection.
+  $effect(() => {
+    selectedGroup; // track
+    selectedIndex = 0;
+    if (container) container.scrollTop = 0;
+  });
 
   // Debounced search/group reload: typing no longer fires a SQLite query +
   // fuzzy rerank on every keystroke. The deps below are tracked reactively.
@@ -847,9 +857,6 @@
           : 'border-highlight/[0.22] bg-highlight/[0.08] hover:bg-highlight/[0.12]'}"
     >
       <span class="relative flex h-[7px] w-[7px] shrink-0">
-        {#if !capturePaused}
-          <span class="absolute inline-flex h-full w-full rounded-full bg-highlight opacity-60 animate-ping"></span>
-        {/if}
         <span class="relative inline-flex h-[7px] w-[7px] rounded-full {capturePaused ? 'bg-fg/30' : 'bg-highlight'}"></span>
       </span>
       <span class="text-[11px] font-semibold tracking-tight {capturePaused ? 'text-fg/45' : 'text-highlight'}">
@@ -1248,7 +1255,7 @@
                 {@const isFlashing = flashingItemId === item.id}
                 {@const isSelected = selectedIndex === index}
                 <div
-                  class="group/card relative rounded-xl border transition-all duration-150 cursor-pointer select-none overflow-hidden
+                  class="group/card relative rounded-xl border cursor-pointer select-none overflow-hidden
                     {isFlashing ? 'bg-green-500/[0.07] border-green-500/[0.3] shadow-lg shadow-green-500/[0.08]' :
                      isSelected ? 'bg-accent/[0.07] border-accent/[0.22] shadow-md shadow-accent/[0.08]' :
                                   'bg-amber-400/[0.03] border-amber-400/[0.12] hover:bg-amber-400/[0.05] hover:border-amber-400/[0.18] hover:shadow-lg hover:shadow-black/[0.25] hover:-translate-y-px'}
@@ -1291,7 +1298,7 @@
                   {@const isFlashing = flashingItemId === item.id}
                   {@const isSelected = selectedIndex === index}
                   <div
-                    class="group/card relative rounded-xl border transition-all duration-150 cursor-pointer select-none overflow-hidden
+                    class="group/card relative rounded-xl border cursor-pointer select-none overflow-hidden
                       {isFlashing ? 'bg-green-500/[0.07] border-green-500/[0.3] shadow-lg shadow-green-500/[0.08]' :
                        isSelected ? 'bg-accent/[0.08] border-accent/[0.28] shadow-md shadow-accent/[0.1]' :
                                     'bg-overlay/[0.04] border-overlay/[0.1] hover:bg-overlay/[0.06] hover:border-overlay/[0.16] hover:shadow-lg hover:shadow-black/[0.3] hover:-translate-y-px'}

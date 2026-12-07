@@ -12,7 +12,7 @@
   import Toaster from "$lib/Toaster.svelte";
   import ConfirmDialog from "$lib/ConfirmDialog.svelte";
   import ClipPreview from "$lib/ClipPreview.svelte";
-  import { jumpTarget, needsDeleteConfirm, pageSize } from "$lib/list";
+  import { jumpTarget, needsDeleteConfirm, pageSize, dropRepeat } from "$lib/list";
   import "../../app.css";
 
   let history = $state<ClipboardItem[]>([]);
@@ -215,11 +215,13 @@
       else { hoverPreview = null; invoke("close_window", { label: "popup" }); }
     } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex + 1) % (total || 1);
       scrollIntoView();
     } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex - 1 + (total || 1)) % (total || 1);
       scrollIntoView();
