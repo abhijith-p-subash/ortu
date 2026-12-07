@@ -49,7 +49,7 @@ fn validate_path(path_str: &str) -> Result<PathBuf, String> {
 pub fn get_history(app: AppHandle, search: Option<String>,
     include_grouped: Option<bool>) -> Result<Vec<ClipboardItem>, String> {
     let db = app.state::<ClipboardDB>();
-    // The sidebar counts entries per group, so it asks for everything.
+    // The newest entry, grouped or not, feeds the snippet clipboard variable.
     if include_grouped == Some(true) {
         return db.query_history(search, false, false).map_err(|e| e.to_string());
     }
@@ -105,6 +105,13 @@ pub fn seal_secure_groups(app: &AppHandle) -> Result<(), String> {
     }
     let key = crate::crypto::get_or_create_key(app)?;
     db.seal_secure_items(&key).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_sidebar_counts(app: AppHandle) -> Result<crate::db::SidebarCounts, String> {
+    app.state::<ClipboardDB>()
+        .sidebar_counts()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -10,12 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.2.2] - 2026-12-07
 
 ### Added
+- Full-text preview with `Ctrl+L` or right click, in the popup and main window.
+- `PageUp`, `PageDown`, `Home` and `End` move through the list.
+- Deleting a pinned or grouped entry asks for confirmation.
 - Secure groups: encrypted entries that never show outside their group.
 - Max items: a 10,000 option and a custom value.
 - Setting to hide entries that are in your groups from the history and its
   search. Group and type filters are unaffected.
 
 ### Fixed
+- Sidebar counters only counted the newest 100 entries and missed imported ones.
+- A group listed at most 100 of its entries; now up to 1,000.
 - A chosen accent color also applies to the secondary highlights.
 - Windows keeps the theme, accent color and dismissed notices across restarts,
   and stops leaving a browser profile in the temp folder on every start.

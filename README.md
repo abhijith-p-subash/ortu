@@ -48,7 +48,9 @@ Based on upstream commit
 | Opening the popup | Global shortcut | Also `ortu --popup`, for compositor keybindings |
 | Single instance on Windows | Disabled | Enabled |
 | Searching descriptions | Missed by fuzzy matching and type filters | Matched everywhere |
-| Popup navigation | Arrow keys | Also `Ctrl+J` / `Ctrl+K` |
+| Popup navigation | Arrow keys | Also `Ctrl+J` / `Ctrl+K`, `PageUp` / `PageDown`, `Home` / `End` |
+| Long entries | Preview on mouse hover in the popup | Also a full preview with `Ctrl+L` or right click |
+| Deleting a pinned or grouped entry | Immediate | Asks first |
 | History across reboots | Cleared by default | Kept by default |
 | Max items limit | Applied at startup, hourly and on change | Also on every capture |
 | Selecting an entry | Pastes it | Pastes it, or only copies it (setting) |
@@ -61,6 +63,7 @@ Based on upstream commit
 | Max items choices | Unlimited, 500, 1,000, 5,000 | Also 10,000 and a custom number |
 | Using a masked entry | Recorded again in clear | Not recorded, and flagged as confidential |
 | Secure groups | — | Encrypted, and never shown outside the group |
+| Sidebar counters | Newest 100 entries | Every entry |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
 | Saving an image | Image and entry saved separately | Saved together |

@@ -35,6 +35,16 @@ pub struct Group {
     pub is_secure: bool,
 }
 
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct SidebarCounts {
+    pub all: i64,
+    pub url: i64,
+    pub text: i64,
+    pub images: i64,
+    pub files: i64,
+    pub groups: HashMap<String, i64>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct BackupData {
     pub history: Vec<ClipboardItem>,
@@ -834,7 +844,7 @@ impl ClipboardDB {
                            AND ((COALESCE(h.is_sensitive, 0) = 0 AND h.raw_content LIKE ?2)
                                 OR h.description LIKE ?2)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
-                         LIMIT 100",
+                         LIMIT 1000",
                     )?;
                     rows = stmt.query(params![group_name, search_pattern])?;
                 }
@@ -1434,6 +1444,50 @@ impl ClipboardDB {
         Ok(false)
     }
 
+    /// Totals for the sidebar, over every entry (the lists are capped). Each one
+    /// counts what its filter shows.
+    pub fn sidebar_counts(&self) -> Result<SidebarCounts> {
+        let hide_grouped = self.get_setting("hide_grouped_entries")?.as_deref() == Some("1");
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let linked = |condition: &str| {
+            format!(
+                "EXISTS (SELECT 1 FROM item_groups ig JOIN groups g ON g.id = ig.group_id
+                         WHERE ig.item_id = history.id AND {condition})"
+            )
+        };
+        let open = format!("NOT {}", linked("g.is_secure = 1"));
+        let count = |condition: &str| -> Result<i64> {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM history WHERE {open} AND ({condition})"),
+                [],
+                |row| row.get(0),
+            )
+        };
+        let ungrouped = format!("NOT {}", linked("g.is_system = 0"));
+        let url = format!(
+            "{} OR raw_content LIKE 'http://%' OR raw_content LIKE 'https://%'
+             OR raw_content LIKE 'ftp://%'",
+            linked("g.name = 'URL'")
+        );
+        let groups = {
+            let mut stmt = conn.prepare(
+                "SELECT g.name, COUNT(ig.item_id) FROM groups g
+                 LEFT JOIN item_groups ig ON ig.group_id = g.id
+                 WHERE g.is_system = 0 GROUP BY g.id",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_>>()?
+        };
+        Ok(SidebarCounts {
+            all: count(if hide_grouped { &ungrouped } else { "1" })?,
+            url: count(&url)?,
+            text: count("content_type = 'text'")?,
+            images: count("content_type = 'image'")?,
+            files: count("content_type = 'files'")?,
+            groups,
+        })
+    }
+
     pub fn get_categories(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut stmt =
@@ -1918,6 +1972,32 @@ mod tests {
         labels.sort();
         // The unlabelled copy takes the first label instead of being doubled.
         assert_eq!(labels, [("bank".to_string(), false), ("mail".to_string(), true)]);
+    }
+
+    #[test]
+    fn counts_cover_every_entry_and_match_what_the_filters_list() {
+        let db = memory_db();
+        secured(&db, "hunter2-password", "");
+        // Imported rows have no category, and there are more than one list page.
+        {
+            let conn = db.conn.lock().unwrap();
+            for i in 0..150 {
+                let text = if i < 20 { format!("https://example.com/{i}") } else { format!("note {i}") };
+                conn.execute("INSERT INTO history (content_type, raw_content) VALUES ('text', ?1)", [text]).unwrap();
+            }
+        }
+        let grouped = add_text(&db, "kept");
+        db.add_to_group(grouped, "Work".to_string()).unwrap();
+
+        let counts = db.sidebar_counts().unwrap();
+        assert_eq!((counts.all, counts.text, counts.url), (151, 151, 20));
+        assert_eq!((counts.images, counts.files), (0, 0));
+        assert_eq!(counts.groups["Work"], 1);
+        assert_eq!(counts.groups["Safe"], 1);
+
+        db.set_setting("hide_grouped_entries", "1").unwrap();
+        let counts = db.sidebar_counts().unwrap();
+        assert_eq!((counts.all, counts.text), (150, 151));
     }
 
     #[test]

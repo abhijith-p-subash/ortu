@@ -12,12 +12,14 @@
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/toast";
   import Toaster from "$lib/Toaster.svelte";
+  import ConfirmDialog from "$lib/ConfirmDialog.svelte";
+  import ClipPreview from "$lib/ClipPreview.svelte";
+  import { jumpTarget, needsDeleteConfirm, pageSize } from "$lib/list";
   import "../app.css";
 
   // ── Core state ─────────────────────────────────────────
   let history = $state<ClipboardItem[]>([]);
-  let allItems = $state<ClipboardItem[]>([]); // unfiltered, for sidebar counts
-  let hideGrouped = $state(false);
+  let allItems = $state<ClipboardItem[]>([]); // unfiltered newest entries
   let secureGroups = $state<string[]>([]);
   let groups = $state<string[]>([]);
   let searchQuery = $state("");
@@ -211,22 +213,8 @@
   });
 
   // ── Derived: sidebar counts ────────────────────────────
-  let sidebarCounts = $derived.by(() => {
-    // Secure entries only count in their own group. "All History" counts what
-    // it lists; the type filters also include grouped entries.
-    const open = allItems.filter(i => !i.groups?.some(g => secureGroups.includes(g)));
-    const all    = hideGrouped
-      ? open.filter(i => !i.groups?.some(g => groups.includes(g))).length
-      : open.length;
-    const url    = open.filter(i => i.category === "URL").length;
-    const text   = open.filter(i => i.category === "Text").length;
-    const files  = open.filter(i => i.content_type === "files").length;
-    const images = open.filter(i => i.content_type === "image").length;
-    const groupCounts: Record<string, number> = {};
-    for (const g of groups) {
-      groupCounts[g] = allItems.filter(i => i.groups?.includes(g)).length;
-    }
-    return { all, url, text, images, files, groups: groupCounts };
+  let sidebarCounts = $state({
+    all: 0, url: 0, text: 0, images: 0, files: 0, groups: {} as Record<string, number>,
   });
 
   // ── Platform / version ─────────────────────────────────
@@ -439,7 +427,7 @@
   async function loadAllItems() {
     try {
       const data = (await invoke("get_history", { search: null, includeGrouped: true })) as ClipboardItem[];
-      hideGrouped = (await invoke("get_setting", { key: "hide_grouped_entries" })) === "1";
+      sidebarCounts = await invoke("get_sidebar_counts");
       secureGroups = (await invoke("get_secure_groups")) as string[];
       allItems = data;
     } catch { /* non-critical */ }
@@ -594,9 +582,23 @@
     await invoke("toggle_permanent", { id: item.id }); await refreshAll();
   }
 
+  let previewItem = $state<ClipboardItem | null>(null);
+
+  async function removeItem(item: ClipboardItem) {
+    await invoke("delete_entry", { id: item.id }); await loadHistory(); await loadAllItems();
+  }
+
   async function deleteItem(item: ClipboardItem) {
     if (!item) return;
-    await invoke("delete_entry", { id: item.id }); await loadHistory(); await loadAllItems();
+    if (!needsDeleteConfirm(item, groups)) return removeItem(item);
+    confirmAction(
+      item.is_permanent ? "Delete this pinned entry?" : "Delete this grouped entry?",
+      () => removeItem(item),
+    );
+  }
+
+  function openPreview(item: ClipboardItem | undefined) {
+    if (item && item.content_type !== "image") previewItem = item;
   }
 
   async function moveItemToGroup() {
@@ -688,6 +690,23 @@
 
     if (showEditModal) {
       if (e.key === "Escape") showEditModal = false;
+      return;
+    }
+
+    // Dialogs keep these keys for moving inside their own fields.
+    const inDialog = (e.target as HTMLElement | null)?.closest?.(".modal-backdrop");
+    const jump = inDialog
+      ? null
+      : jumpTarget(e.key, selectedIndex, displayHistory.length, pageSize(container));
+    if (jump !== null) {
+      e.preventDefault();
+      selectedIndex = jump;
+      scrollIntoView();
+      return;
+    }
+    if (e.key === "l" && (e.metaKey || e.ctrlKey) && !inDialog) {
+      e.preventDefault();
+      openPreview(displayHistory[selectedIndex]);
       return;
     }
 
@@ -1236,6 +1255,7 @@
                     active:scale-[0.995] active:translate-y-0"
                   onclick={() => { selectedIndex = index; }}
                   onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyItem(item, index); } }}
+                  oncontextmenu={(e) => { e.preventDefault(); selectedIndex = index; openPreview(item); }}
                   role="button" tabindex="0" data-index={index}
                 >
                   <!-- Pinned left bar (amber, always visible) -->
@@ -1278,6 +1298,7 @@
                       active:scale-[0.995] active:translate-y-0"
                     onclick={() => copyItem(item, index)}
                     onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyItem(item, index); } }}
+                    oncontextmenu={(e) => { e.preventDefault(); selectedIndex = index; openPreview(item); }}
                     role="button" tabindex="0" data-index={index}
                   >
                     <!-- Content-type left accent (non-selected) -->
@@ -1906,14 +1927,19 @@
 
 <!-- Confirm -->
 {#if confirmModal}
-  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) confirmModal = null; }} onkeydown={(e) => { if (e.key === "Escape") confirmModal = null; }} role="dialog" aria-modal="true" tabindex="-1">
-    <div class="modal-box w-full max-w-xs">
-      <p class="text-[13px] text-fg/55 leading-relaxed mb-5">{confirmModal.message}</p>
-      <div class="flex justify-end gap-2">
-        <button onclick={() => (confirmModal = null)} class="btn-ghost">Cancel</button>
-        <button onclick={() => { const cb = confirmModal?.onConfirm; confirmModal = null; cb?.(); }} class="btn-primary">Confirm</button>
-      </div>
-    </div>
+  <div class="fixed inset-0 z-[60]">
+    <ConfirmDialog
+      message={confirmModal.message}
+      onConfirm={() => { const cb = confirmModal?.onConfirm; confirmModal = null; cb?.(); }}
+      onCancel={() => (confirmModal = null)} />
+  </div>
+{/if}
+
+{#if previewItem}
+  <div class="fixed inset-0 z-[60]">
+    <ClipPreview item={previewItem} useLabel="copy"
+      onUse={() => { const item = previewItem!; previewItem = null; copyItem(item, selectedIndex); }}
+      onClose={() => (previewItem = null)} />
   </div>
 {/if}
 

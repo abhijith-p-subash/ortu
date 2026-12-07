@@ -385,6 +385,7 @@ pub fn run() {
             commands::reveal_item,
             commands::get_setting,
             commands::get_secure_groups,
+            commands::get_sidebar_counts,
             commands::set_group_secure,
             commands::set_setting,
             commands::get_shortcuts,

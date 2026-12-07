@@ -10,6 +10,9 @@
   import { showToast } from "$lib/toast";
   import { getAvailableUpdate, downloadUpdate, dismissUpdate, isUpdateDismissed } from "$lib/updater";
   import Toaster from "$lib/Toaster.svelte";
+  import ConfirmDialog from "$lib/ConfirmDialog.svelte";
+  import ClipPreview from "$lib/ClipPreview.svelte";
+  import { jumpTarget, needsDeleteConfirm, pageSize } from "$lib/list";
   import "../../app.css";
 
   let history = $state<ClipboardItem[]>([]);
@@ -159,10 +162,25 @@
     await loadData();
   }
 
-  async function deleteItem(item: ClipboardItem) {
-    if (!item) return;
+  let pendingDelete = $state<ClipboardItem | null>(null);
+  let previewItem = $state<ClipboardItem | null>(null);
+
+  async function removeItem(item: ClipboardItem) {
     await invoke("delete_entry", { id: item.id });
     await loadData();
+  }
+
+  async function deleteItem(item: ClipboardItem) {
+    if (!item) return;
+    hoverPreview = null;
+    if (needsDeleteConfirm(item, categories)) pendingDelete = item;
+    else await removeItem(item);
+  }
+
+  function openPreview(item: ClipboardItem | undefined) {
+    if (!item || item.content_type === "image") return;
+    hoverPreview = null;
+    previewItem = item;
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -172,6 +190,22 @@
       e.preventDefault();
       const item = history[num - 1];
       if (item) { selectedIndex = (currentCategory ? 0 : filteredCategories.length) + (num - 1); copyAndPaste(item); }
+      return;
+    }
+
+    const catsShown = currentCategory ? 0 : filteredCategories.length;
+    const jump = showGroupSelector === null
+      ? jumpTarget(e.key, selectedIndex, history.length + catsShown, pageSize(container))
+      : null;
+    if (jump !== null) {
+      e.preventDefault();
+      selectedIndex = jump;
+      scrollIntoView();
+      return;
+    }
+    if (e.key === "l" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      openPreview(history[selectedIndex - catsShown]);
       return;
     }
 
@@ -430,6 +464,7 @@
           {isSelected ? 'bg-overlay/[0.08]' : 'hover:bg-overlay/[0.04]'}"
         style="{isSelected ? 'box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.15)' : ''}"
         onclick={() => copyAndPaste(item)}
+        oncontextmenu={(e) => { e.preventDefault(); openPreview(item); }}
         onmouseenter={(e) => handleItemHoverStart(e, item)}
         onmousemove={(e) => handleItemHoverMove(e, item)}
         onmouseleave={() => handleItemHoverEnd(item)}
@@ -591,6 +626,23 @@
           </button>
         </div>
       </div>
+    </div>
+  {/if}
+
+  {#if previewItem}
+    <div class="absolute inset-0 z-[60]">
+      <ClipPreview item={previewItem} useLabel="paste"
+        onUse={() => { const item = previewItem!; previewItem = null; copyAndPaste(item); }}
+        onClose={() => { previewItem = null; searchInput?.focus(); }} />
+    </div>
+  {/if}
+
+  {#if pendingDelete}
+    <div class="absolute inset-0 z-[60]">
+      <ConfirmDialog
+        message={pendingDelete.is_permanent ? "Delete this pinned entry?" : "Delete this grouped entry?"}
+        onConfirm={() => { const item = pendingDelete!; pendingDelete = null; removeItem(item); searchInput?.focus(); }}
+        onCancel={() => { pendingDelete = null; searchInput?.focus(); }} />
     </div>
   {/if}
 

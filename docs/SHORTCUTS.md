@@ -34,6 +34,8 @@ Bindings are validated as Tauri accelerator strings (e.g.
 | Action | macOS | Win/Linux |
 |--------|-------|-----------|
 | Move selection | `↑` / `↓` or `⌃K` / `⌃J` | `↑` / `↓` or `Ctrl+K` / `Ctrl+J` |
+| Jump a page / to the ends | `PageUp` / `PageDown`, `Home` / `End` | `PageUp` / `PageDown`, `Home` / `End` |
+| Preview the whole text | `⌘L` or right click | `Ctrl+L` or right click |
 | Copy selected item | `Enter` / click | `Enter` / click |
 | Quick copy by position | `⌘1`–`⌘9` | `Ctrl+1`–`Ctrl+9` |
 | Delete item | `Del` / `⌘⌫` | `Del` / `Ctrl+Backspace` |
@@ -50,7 +52,12 @@ Bindings are validated as Tauri accelerator strings (e.g.
 |--------|-----|
 | Paste highlighted item | `Enter` |
 | Hide popup | `Esc` |
+| Move selection | `↑` / `↓` or `Ctrl+K` / `Ctrl+J` |
+| Jump a page / to the ends | `PageUp` / `PageDown`, `Home` / `End` |
+| Preview the whole text | `⌘`/`Ctrl` + `L`, or right click |
 | Quick copy by position | `⌘`/`Ctrl` + `1`–`9` |
+
+Deleting a pinned or grouped entry asks first (`Enter` confirms, `Esc` cancels).
 
 ## Notes
 
