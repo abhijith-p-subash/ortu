@@ -55,4 +55,4 @@ copy. Leave it on **Unlimited** if you want to keep them all.
 
 ## Tested with
 
-CopyQ 17.0.0 on Linux. The Windows and macOS commands have not been tested.
+CopyQ 17.0.0 on Linux and macOS. The Windows command has not been tested.

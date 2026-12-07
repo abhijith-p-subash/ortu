@@ -49,7 +49,7 @@ Based on upstream commit
 | Single instance on Windows | Disabled | Enabled |
 | Searching descriptions | Missed by fuzzy matching and type filters | Matched everywhere |
 | Popup navigation | Arrow keys | Also `Ctrl+J` / `Ctrl+K`, `PageUp` / `PageDown`, `Home` / `End` |
-| Long entries | Preview on mouse hover in the popup | Also a full preview with `Ctrl+L` or right click |
+| Long entries | Preview on mouse hover in the popup | Also a full preview of text and images, with zoom, with `Ctrl+L` or right click |
 | Deleting a pinned or grouped entry | Immediate | Asks first |
 | History across reboots | Cleared by default | Kept by default |
 | Max items limit | Applied at startup, hourly and on change | Also on every capture |
@@ -73,6 +73,10 @@ Based on upstream commit
 | Saving an image | Image and entry saved separately | Saved together |
 | Idle CPU with an image copied | Re-read several times a second (macOS aside) | Read only when the clipboard changes |
 | Sidebar labels | Centred | Aligned with their icons |
+| Holding an arrow key | The main list lags behind | Follows, and on Linux stops on release |
+| Capture indicator | Pulses, using CPU even with the window hidden | Static |
+| Pasting from the popup on macOS | Waits a fixed 650 ms | Pastes once the previous app is back in front |
+| macOS download | Reported as damaged | Signed ad hoc; macOS still asks to allow it |
 | Coming from CopyQ | — | [Migration guide](docs/MIGRATING_FROM_COPYQ.md) |
 | Builds and updates | Upstream releases | This fork's releases, signed with its own key |
 

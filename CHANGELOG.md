@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.4] - 2026-12-07
+
+### Added
+- The full preview (`Ctrl+L` or right click) also shows images, with zoom: click for actual size,
+  `+`/`-` or `Ctrl`+wheel, `0` to fit.
+
+### Fixed
+- macOS: pasting from the popup no longer waits a fixed 650 ms; it pastes as
+  soon as the previous app is back in front.
+- macOS: the app is signed ad hoc, so a download should no longer be reported
+  as damaged. macOS still asks you to allow it.
+
 ## [2.2.3] - 2026-12-07
 
 ### Fixed
