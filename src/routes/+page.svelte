@@ -724,7 +724,7 @@
       if (item) copyItem(item, selectedIndex);
     } else if (e.key === "Delete" || (e.metaKey && e.key === "Backspace")) {
       const item = displayHistory[selectedIndex];
-      if (item) deleteItem(item);
+      if (item) { e.preventDefault(); deleteItem(item); }
     } else if (e.key === "p" && (e.metaKey || e.ctrlKey)) {
       const item = displayHistory[selectedIndex];
       if (item) togglePermanent(item);

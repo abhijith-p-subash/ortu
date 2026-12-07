@@ -237,7 +237,7 @@
     } else if (e.key === "Delete" || (e.metaKey && e.key === "Backspace")) {
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];
-      if (item) deleteItem(item);
+      if (item) { e.preventDefault(); deleteItem(item); }
     } else if (e.key === "p" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const catsCount = currentCategory ? 0 : filteredCategories.length;
