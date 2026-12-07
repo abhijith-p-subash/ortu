@@ -842,7 +842,7 @@ impl ClipboardDB {
                          JOIN groups g ON ig.group_id = g.id
                          WHERE g.name = ?1
                            AND ((COALESCE(h.is_sensitive, 0) = 0 AND h.raw_content LIKE ?2)
-                                OR h.description LIKE ?2)
+                                OR COALESCE(h.description, '') LIKE ?2)
                          ORDER BY h.is_permanent DESC, h.created_at DESC
                          LIMIT 1000",
                     )?;
@@ -1914,6 +1914,18 @@ mod tests {
         // The ciphertext is not searchable.
         assert_eq!(listed(&db, Some("category:Safe enc")), Vec::<i64>::new());
         assert_eq!(db.secure_groups().unwrap(), ["Safe"]);
+    }
+
+    #[test]
+    fn a_secured_entry_without_description_is_listed_in_its_group() {
+        let db = memory_db();
+        let secret = add_text(&db, "hunter2-password");
+        db.add_to_group(secret, "Safe".to_string()).unwrap();
+        db.set_group_secure("Safe", true).unwrap();
+        db.seal_secure_items(&KEY).unwrap();
+
+        assert_eq!(listed(&db, Some("category:Safe")), [secret]);
+        assert_eq!(listed(&db, Some("category:Safe hunter2")), Vec::<i64>::new());
     }
 
     #[test]
