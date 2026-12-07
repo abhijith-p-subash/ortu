@@ -462,18 +462,17 @@ fn install_panic_hook() {
 
 #[cfg(target_os = "windows")]
 fn configure_windows_webview2() {
-    // Force a writable user-data folder and disable GPU acceleration to avoid
-    // intermittent native WebView2 startup crashes on some Windows systems.
-    // Use a per-process profile dir to avoid lock/contention crashes on rapid relaunches.
-    let pid = std::process::id();
-    let data_dir = std::env::temp_dir()
-        .join("ortu")
-        .join("webview2-data")
-        .join(format!("pid-{}", pid));
-    let _ = fs::create_dir_all(&data_dir);
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data_dir);
+    // Disable GPU acceleration to avoid intermittent native WebView2 startup
+    // crashes on some Windows systems. The user-data folder is left at Tauri's
+    // default (under %LOCALAPPDATA%) so localStorage survives restarts.
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu");
-    startup_trace(&format!("run: windows webview2 configured (pid={})", pid));
+
+    // Earlier versions made one throwaway profile per process in the temp folder.
+    let old_profiles = std::env::temp_dir().join("ortu").join("webview2-data");
+    thread::spawn(move || {
+        let _ = fs::remove_dir_all(old_profiles);
+    });
+    startup_trace("run: windows webview2 configured");
 }
 
 #[cfg(not(target_os = "windows"))]
