@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.3] - 2026-12-07
+
+### Fixed
+- Entries without a description were not listed inside their secure or
+  sensitive group. No data was lost.
+- The main list follows the selection while an arrow key is held, and a newly
+  opened group starts at the top.
+- Linux: a held arrow key no longer keeps moving the selection after release.
+- The capture indicator no longer animates, which kept using CPU even with the
+  window hidden.
+
 ## [2.2.2] - 2026-12-07
 
 ### Added
