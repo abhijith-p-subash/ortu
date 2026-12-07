@@ -35,6 +35,9 @@ export function applyAccent(hex: string = getStoredAccent()): void {
   const style = document.documentElement.style;
   style.setProperty("--accent-rgb", rgb.join(" "));
   style.setProperty("--accent-fg", readableOn(rgb));
+  // The default look pairs orange with sage; a chosen accent replaces both.
+  if (hex === DEFAULT_ACCENT) style.removeProperty("--highlight-rgb");
+  else style.setProperty("--highlight-rgb", rgb.join(" "));
 }
 
 export function setAccent(hex: string): void {

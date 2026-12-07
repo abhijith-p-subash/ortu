@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search. Group and type filters are unaffected.
 
 ### Fixed
+- A chosen accent color also applies to the secondary highlights.
+- Windows keeps the theme, accent color and dismissed notices across restarts,
+  and stops leaving a browser profile in the temp folder on every start.
 - The Linux installer adds the application icon to the launcher.
 - Windows Start menu and desktop shortcuts pointed at a file that does not exist.
 - Groups with spaces in their name can be opened and searched.

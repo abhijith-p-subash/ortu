@@ -334,7 +334,7 @@
       <!-- Breadcrumb chip -->
       <button
         onclick={() => (currentCategory = null)}
-        class="flex items-center gap-1.5 shrink-0 h-6 px-2.5 rounded-full bg-[#AEB291]/[0.12] border border-[#AEB291]/[0.2] text-[11px] font-medium text-[#AEB291] hover:bg-[#AEB291]/[0.18] transition-colors"
+        class="flex items-center gap-1.5 shrink-0 h-6 px-2.5 rounded-full bg-highlight/[0.12] border border-highlight/[0.2] text-[11px] font-medium text-highlight hover:bg-highlight/[0.18] transition-colors"
       >
         <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="15 18 9 12 15 6"/></svg>
         {currentCategory}
@@ -379,12 +379,12 @@
 
   <!-- ── Update notice ────────────────────────────── -->
   {#if updateVersion}
-    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-[#AEB291]/[0.08] border-b border-[#AEB291]/[0.15] shrink-0">
-      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[#AEB291] shrink-0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-highlight/[0.08] border-b border-highlight/[0.15] shrink-0">
+      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-highlight shrink-0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       <span class="text-[11px] text-fg/65 flex-1 min-w-0 truncate">
-        Ortu <span class="font-semibold text-[#AEB291]">v{updateVersion}</span> is available
+        Ortu <span class="font-semibold text-highlight">v{updateVersion}</span> is available
       </span>
-      <button onclick={openUpdateDownload} class="text-[10px] font-semibold text-[#AEB291] hover:text-fg transition-colors shrink-0">Download</button>
+      <button onclick={openUpdateDownload} class="text-[10px] font-semibold text-highlight hover:text-fg transition-colors shrink-0">Download</button>
       <button onclick={dismissUpdateNotice} aria-label="Dismiss update notice" class="text-fg/25 hover:text-fg/60 transition-colors shrink-0">
         <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
@@ -467,7 +467,7 @@
                   {#if isImagePath(f) && fileThumbCache[f]}
                     <img src={fileThumbCache[f]} alt="" class="{isSelected ? 'h-11 w-11' : 'h-9 w-9'} rounded-md object-cover border border-overlay/[0.1] shrink-0 bg-black/20" />
                   {:else}
-                    <span class="flex items-center justify-center {isSelected ? 'h-11 w-11' : 'h-9 w-9'} rounded-md bg-overlay/[0.06] border border-overlay/[0.1] text-[9px] font-bold uppercase tracking-wide text-[#AEB291]/85 shrink-0">{fileExt(f)}</span>
+                    <span class="flex items-center justify-center {isSelected ? 'h-11 w-11' : 'h-9 w-9'} rounded-md bg-overlay/[0.06] border border-overlay/[0.1] text-[9px] font-bold uppercase tracking-wide text-highlight/85 shrink-0">{fileExt(f)}</span>
                   {/if}
                   <span class="text-[13px] text-fg/65 truncate">{baseName(f)}</span>
                 </div>
@@ -477,7 +477,7 @@
             <!-- Sensitive: masked; pasting still works (decrypts on copy) -->
             <div class="flex items-center gap-2 min-w-0">
               {#if item.description}
-                <span class="text-[10px] font-semibold text-[#AEB291]/60 shrink-0 tracking-tight">{item.description}</span>
+                <span class="text-[10px] font-semibold text-highlight/60 shrink-0 tracking-tight">{item.description}</span>
                 <span class="text-fg/18 text-[10px] shrink-0">·</span>
               {/if}
               <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-amber-400/60 shrink-0"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -486,7 +486,7 @@
           {:else if isSelected}
             <!-- Expanded: description on its own line, content up to 3 lines -->
             {#if item.description}
-              <p class="text-[10px] font-semibold text-[#AEB291]/70 truncate mb-0.5 tracking-tight">{item.description}</p>
+              <p class="text-[10px] font-semibold text-highlight/70 truncate mb-0.5 tracking-tight">{item.description}</p>
             {/if}
             <p class="text-[13px] text-fg/75 leading-snug break-words line-clamp-3 whitespace-pre-wrap">
               {clipPreview(item.raw_content, item.content_type)}
@@ -495,10 +495,10 @@
             <!-- Compact: description · content on one line -->
             <div class="flex items-baseline gap-1.5 min-w-0">
               {#if item.description}
-                <span class="text-[10px] font-semibold text-[#AEB291]/60 shrink-0 tracking-tight">{item.description}</span>
+                <span class="text-[10px] font-semibold text-highlight/60 shrink-0 tracking-tight">{item.description}</span>
                 <span class="text-fg/18 text-[10px] shrink-0">·</span>
               {:else if itemUrl}
-                <span class="text-[10px] font-semibold text-[#AEB291]/55 shrink-0 tracking-tight">{itemUrl}</span>
+                <span class="text-[10px] font-semibold text-highlight/55 shrink-0 tracking-tight">{itemUrl}</span>
                 <span class="text-fg/18 text-[10px] shrink-0">·</span>
               {/if}
               <span class="text-[13px] text-fg/55 truncate leading-snug">{clipPreview(item.raw_content, item.content_type)}</span>
@@ -586,7 +586,7 @@
             class="w-full bg-overlay/[0.04] border border-overlay/[0.07] rounded-lg px-2.5 py-1.5 text-[12px] text-fg/60 placeholder:text-fg/20 focus:outline-none focus:border-overlay/[0.12] mb-1.5"
             onkeydown={(e) => e.key === "Enter" && createAndAddToGroup(showGroupSelector!)} />
           <button onclick={() => createAndAddToGroup(showGroupSelector!)}
-            class="w-full bg-[#AEB291]/70 hover:bg-[#AEB291]/90 text-black text-[11px] font-semibold py-1.5 rounded-lg transition-colors">
+            class="w-full bg-highlight/70 hover:bg-highlight/90 text-accent-fg text-[11px] font-semibold py-1.5 rounded-lg transition-colors">
             Create & Save
           </button>
         </div>

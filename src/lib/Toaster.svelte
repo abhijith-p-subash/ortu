@@ -5,7 +5,7 @@
 
   // Per-type accent color (icon + left rail).
   function accent(type: ToastType): string {
-    if (type === "success") return "#AEB291";
+    if (type === "success") return "rgb(var(--highlight-rgb))";
     if (type === "error") return "#F87171";
     return "rgb(var(--accent-rgb))";
   }
