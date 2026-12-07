@@ -64,6 +64,10 @@ Based on upstream commit
 | Using a masked entry | Recorded again in clear | Not recorded, and flagged as confidential |
 | Secure groups | — | Encrypted, and never shown outside the group |
 | Sidebar counters | Newest 100 entries | Every entry |
+| Entries listed in a group | Newest 100 | Up to 1,000 |
+| Merging a backup | Entries with the same text collapse into one | Kept apart when their descriptions differ |
+| Windows shortcuts | Point at a file that does not exist | Open Ortu |
+| Windows theme and other preferences | Lost on every restart | Kept |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
 | Saving an image | Image and entry saved separately | Saved together |
