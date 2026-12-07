@@ -380,6 +380,7 @@ pub fn run() {
             commands::paste_item,
             commands::copy_item_to_clipboard,
             commands::get_image_thumbnail,
+            commands::get_image,
             commands::get_file_thumbnail,
             commands::set_item_sensitive,
             commands::reveal_item,
@@ -875,7 +876,7 @@ fn show_popup(app: &tauri::AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-fn get_frontmost_app_bundle_id_macos() -> Option<String> {
+pub(crate) fn get_frontmost_app_bundle_id_macos() -> Option<String> {
     unsafe {
         let ws: id = msg_send![class!(NSWorkspace), sharedWorkspace];
         if ws == nil {

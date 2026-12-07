@@ -178,7 +178,7 @@
   }
 
   function openPreview(item: ClipboardItem | undefined) {
-    if (!item || item.content_type === "image") return;
+    if (!item) return;
     hoverPreview = null;
     previewItem = item;
   }

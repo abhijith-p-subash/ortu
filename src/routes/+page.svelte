@@ -598,7 +598,7 @@
   }
 
   function openPreview(item: ClipboardItem | undefined) {
-    if (item && item.content_type !== "image") previewItem = item;
+    if (item) previewItem = item;
   }
 
   async function moveItemToGroup() {

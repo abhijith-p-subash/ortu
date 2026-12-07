@@ -1225,6 +1225,15 @@ impl ClipboardDB {
         })
     }
 
+    /// Full PNG of an image entry.
+    pub fn get_item_image(&self, id: i64) -> Result<Vec<u8>> {
+        let (content_type, hash) = self.get_item_payload(id)?;
+        if content_type != "image" {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        self.get_blob(&hash)
+    }
+
     /// Thumbnail for a blob hash, falling back to the full data.
     pub fn get_blob_thumb(&self, hash: &str) -> Result<Vec<u8>> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -1926,6 +1935,16 @@ mod tests {
 
         assert_eq!(listed(&db, Some("category:Safe")), [secret]);
         assert_eq!(listed(&db, Some("category:Safe hunter2")), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn the_preview_gets_the_full_image_not_the_thumbnail() {
+        let db = memory_db();
+        let image = db.insert_image("hash", b"full", b"thumb").unwrap();
+        let text = add_text(&db, "not an image");
+
+        assert_eq!(db.get_item_image(image).unwrap(), b"full");
+        assert!(db.get_item_image(text).is_err());
     }
 
     #[test]

@@ -508,6 +508,76 @@ fn ensure_macos_accessibility_permission() -> Result<(), String> {
     )
 }
 
+/// Polls until `ready`, giving up after `timeout`.
+#[cfg(any(target_os = "macos", test))]
+async fn wait_until(ready: impl Fn() -> bool, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while !ready() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    true
+}
+
+/// Asks AppKit to bring the app forward, without spawning a process.
+#[cfg(target_os = "macos")]
+fn activate_app_natively_macos(bundle_id: &str) {
+    use cocoa::base::id;
+    use objc::runtime::BOOL;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    let Ok(name) = std::ffi::CString::new(bundle_id) else {
+        return;
+    };
+    // NSApplicationActivateIgnoringOtherApps
+    const IGNORING_OTHER_APPS: usize = 1 << 1;
+    unsafe {
+        let pool: id = msg_send![class!(NSAutoreleasePool), new];
+        let name: id = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+        let apps: id = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationsWithBundleIdentifier: name
+        ];
+        let count: usize = msg_send![apps, count];
+        if count > 0 {
+            let app: id = msg_send![apps, objectAtIndex: 0usize];
+            let _: BOOL = msg_send![app, activateWithOptions: IGNORING_OTHER_APPS];
+        }
+        let _: () = msg_send![pool, drain];
+    }
+}
+
+/// Brings the app the popup was opened from back to the front, and returns as
+/// soon as it is there. AppleScript is the fallback if AppKit does not manage.
+#[cfg(target_os = "macos")]
+async fn focus_popup_target_macos(target_bundle_id: Option<&str>) -> Result<(), String> {
+    use std::time::Duration;
+
+    let Some(bundle) = target_bundle_id else {
+        // Nothing to activate: give the hidden popup time to hand focus back.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        return Ok(());
+    };
+    // Polled off the main thread, so each look needs its own autorelease pool.
+    let in_front = || {
+        objc::rc::autoreleasepool(|| {
+            crate::get_frontmost_app_bundle_id_macos().as_deref() == Some(bundle)
+        })
+    };
+
+    activate_app_natively_macos(bundle);
+    if !wait_until(in_front, Duration::from_millis(300)).await {
+        log::warn!("Native activation of {bundle} did not take, using AppleScript");
+        activate_popup_target_macos(Some(bundle))?;
+        wait_until(in_front, Duration::from_millis(450)).await;
+    }
+    // Its key window still has to take the keyboard.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn activate_popup_target_macos(target_bundle_id: Option<&str>) -> Result<(), String> {
     use std::process::Command;
@@ -960,6 +1030,17 @@ pub fn get_image_thumbnail(app: AppHandle, id: i64) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
+/// The whole image as a data URL, for the full preview.
+#[tauri::command]
+pub fn get_image(app: AppHandle, id: i64) -> Result<String, String> {
+    let png = app
+        .state::<ClipboardDB>()
+        .get_item_image(id)
+        .map_err(|e| e.to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+    Ok(format!("data:image/png;base64,{}", b64))
+}
+
 /// Generates a thumbnail for an image file on disk (used to preview image files
 /// captured from the clipboard). Errors for non-image files so the UI can fall
 /// back to a generic file icon.
@@ -1024,9 +1105,7 @@ pub async fn copy_item_and_paste_from_popup(app: AppHandle, id: i64) -> Result<(
             .try_state::<PopupPasteTarget>()
             .and_then(|s| s.0.lock().ok().and_then(|g| g.clone()));
         log::info!("Stored popup target bundle: {:?}", target_bundle);
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-        activate_popup_target_macos(target_bundle.as_deref())?;
-        tokio::time::sleep(tokio::time::Duration::from_millis(450)).await;
+        focus_popup_target_macos(target_bundle.as_deref()).await?;
         return send_paste_shortcut(&app);
     }
 
@@ -1137,5 +1216,17 @@ mod snippet_tests {
         assert!(super::paste_on_select_enabled(None));
         assert!(super::paste_on_select_enabled(Some("1")));
         assert!(!super::paste_on_select_enabled(Some("0")));
+    }
+
+    #[tokio::test]
+    async fn waiting_ends_as_soon_as_ready_or_when_time_runs_out() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let polls = AtomicUsize::new(0);
+        let third = || polls.fetch_add(1, Ordering::SeqCst) == 2;
+        let started = Instant::now();
+        assert!(super::wait_until(third, Duration::from_secs(5)).await);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!super::wait_until(|| false, Duration::from_millis(30)).await);
     }
 }
