@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search. Group and type filters are unaffected.
 
 ### Fixed
+- The Linux installer adds the application icon to the launcher.
 - Groups with spaces in their name can be opened and searched.
 - Using a masked entry no longer records it again in clear, and the copy is
   flagged so other clipboard histories skip it.

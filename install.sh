@@ -7,6 +7,8 @@ REPO="rafaelameijeiras/ortu"
 ASSET="ortu-linux-x86_64"
 BIN_DIR="${ORTU_BIN_DIR:-$HOME/.local/bin}"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICON="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps/ortu.png"
+ICON_URL="${ORTU_ICON_URL:-https://raw.githubusercontent.com/$REPO/main/src-tauri/icons/128x128.png}"
 URL="${ORTU_URL:-https://github.com/$REPO/releases/latest/download/$ASSET}"
 
 main() {
@@ -23,6 +25,9 @@ main() {
     # Rename over the old binary so a running instance does not block the update.
     mv "$tmp" "$BIN_DIR/ortu"
 
+    mkdir -p "$(dirname "$ICON")"
+    curl -fsSL -o "$ICON" "$ICON_URL" || echo "Ortu: could not download the icon." >&2
+
     cat >"$APPS_DIR/ortu.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -30,6 +35,7 @@ Name=Ortu
 Comment=Clipboard manager
 Exec=$BIN_DIR/ortu
 Terminal=false
+Icon=$ICON
 Categories=Utility;
 EOF
 
