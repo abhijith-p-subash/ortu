@@ -20,8 +20,6 @@ pub struct Palette {
     pub overlay: Color,
     /// Selection and active states.
     pub accent: Color,
-    /// Text over the accent.
-    pub accent_fg: Color,
     /// Labels.
     pub highlight: Color,
     /// The mark of pinned entries.
@@ -44,7 +42,6 @@ pub fn palette(dark: bool) -> Palette {
         fg: color(fg),
         overlay: color(overlay),
         accent: color(ACCENT),
-        accent_fg: color("#000000"),
         highlight: color(HIGHLIGHT),
         pinned: color("#fbbf24"),
         placeholder: color("#9ca3af"),
