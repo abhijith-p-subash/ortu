@@ -262,7 +262,8 @@ impl Choice {
 }
 
 /// The groups matching what is typed, and the typed name if no group has it.
-pub fn choices(groups: &[String], typed: &str) -> Vec<Choice> {
+/// A system group's name, in any case, is not offered.
+pub fn choices(groups: &[String], system: &[String], typed: &str) -> Vec<Choice> {
     let name = typed.trim();
     let lower = name.to_lowercase();
     let mut rows: Vec<Choice> = groups
@@ -270,7 +271,8 @@ pub fn choices(groups: &[String], typed: &str) -> Vec<Choice> {
         .filter(|g| g.to_lowercase().contains(&lower))
         .map(|g| Choice::Existing(g.clone()))
         .collect();
-    if !name.is_empty() && !groups.iter().any(|g| g == name) {
+    let taken = groups.iter().any(|g| g == name) || system.iter().any(|g| g.to_lowercase() == lower);
+    if !name.is_empty() && !taken {
         rows.push(Choice::New(name.to_owned()));
     }
     rows
@@ -323,6 +325,8 @@ impl Request {
 pub struct Listing {
     /// The user's groups.
     pub groups: Vec<String>,
+    /// Names the picker must not create.
+    pub system: Vec<String>,
     /// The group rows shown above the entries.
     pub offered: Vec<String>,
     pub entries: Vec<Entry>,
@@ -332,8 +336,9 @@ impl Listing {
     pub fn load(db: &ClipboardDB, group: Option<&str>, query: &str) -> Result<Listing, String> {
         let items = db.get_history(search_query(group, query)).map_err(|e| e.to_string())?;
         let groups = db.get_categories().map_err(|e| e.to_string())?;
+        let system = db.system_categories().map_err(|e| e.to_string())?;
         let offered = matching_groups(&groups, group, query);
-        Ok(Listing { groups, offered, entries: items.into_iter().map(Entry::from).collect() })
+        Ok(Listing { groups, system, offered, entries: items.into_iter().map(Entry::from).collect() })
     }
 
     pub fn len(&self) -> usize {
@@ -464,9 +469,9 @@ mod tests {
     fn the_picker_filters_groups_and_offers_to_create_a_new_name() {
         let groups = vec!["Home".to_owned(), "Work".to_owned()];
         let existing = |name: &str| Choice::Existing(name.to_owned());
-        assert_eq!(choices(&groups, " "), [existing("Home"), existing("Work")]);
-        assert_eq!(choices(&groups, "wo"), [existing("Work"), Choice::New("wo".into())]);
-        assert_eq!(choices(&groups, " Work "), [existing("Work")]);
+        assert_eq!(choices(&groups, &[], " "), [existing("Home"), existing("Work")]);
+        assert_eq!(choices(&groups, &[], "wo"), [existing("Work"), Choice::New("wo".into())]);
+        assert_eq!(choices(&groups, &[], " Work "), [existing("Work")]);
     }
 
     #[test]

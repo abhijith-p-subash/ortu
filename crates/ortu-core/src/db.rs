@@ -1586,6 +1586,14 @@ impl ClipboardDB {
         Ok(categories)
     }
 
+    /// The groups the classifier owns; the user cannot create one of these.
+    pub fn system_categories(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut stmt = conn.prepare("SELECT name FROM groups WHERE is_system = 1")?;
+        let names = stmt.query_map([], |row| row.get(0))?.collect();
+        names
+    }
+
     pub fn list_snippets(&self) -> Result<Vec<Snippet>> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut stmt = conn.prepare(

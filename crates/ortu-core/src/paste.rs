@@ -1,6 +1,6 @@
 //! Putting history entries back on the clipboard and pasting them.
 
-use crate::clipboard::remember_own_secret;
+use crate::clipboard::{pasteboard_types, remember_own_secret, skips_clip};
 use crate::crypto;
 use crate::db::ClipboardDB;
 use arboard::Clipboard;
@@ -276,8 +276,8 @@ pub fn send_copy_shortcut() -> Result<(), String> {
 }
 
 /// Copies the selection of the frontmost app and records it, returning its
-/// history id, or `None` when nothing usable was copied. Blocks while the app
-/// answers.
+/// history id, or `None` when nothing usable was copied, the clipboard is marked
+/// private or capture is paused. Blocks while the app answers.
 pub fn copy_selection(
     db: &ClipboardDB,
     protected: impl FnOnce(&str) -> bool,
@@ -286,18 +286,24 @@ pub fn copy_selection(
     // Give the foreground app time to write the selection to the clipboard.
     std::thread::sleep(std::time::Duration::from_millis(250));
 
-    let text = {
+    let read = || {
         let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-        clipboard.get_text().map_err(|e| e.to_string())?
+        clipboard.get_text().map_err(|e| e.to_string())
     };
-    record_selection(db, text, protected)
+    record_selection(db, &pasteboard_types(), read, protected)
 }
 
 fn record_selection(
     db: &ClipboardDB,
-    text: String,
+    types: &[String],
+    read: impl FnOnce() -> Result<String, String>,
     protected: impl FnOnce(&str) -> bool,
 ) -> Result<Option<i64>, String> {
+    let paused = db.get_setting("capture_paused").map_err(|e| e.to_string())?;
+    if paused.as_deref() == Some("1") || skips_clip(Some(db), types) {
+        return Ok(None);
+    }
+    let text = read()?;
     // Nothing may have been selected, leaving a secret on the clipboard.
     if text.trim().is_empty() || protected(text.trim()) {
         return Ok(None);
@@ -314,12 +320,43 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ortu-selection-{}", std::process::id()));
         let db = crate::db::ClipboardDB::open(Some(&dir)).unwrap();
         let protected = |text: &str| text == "hunter2";
-        let record = |text: &str| super::record_selection(&db, text.to_string(), protected).unwrap();
+        let record = |text: &str| {
+            super::record_selection(&db, &[], || Ok(text.to_string()), protected).unwrap()
+        };
 
         assert_eq!((record("  \n"), record(" hunter2\n")), (None, None));
         assert!(db.get_history(None).unwrap().is_empty());
         let id = record("picked text").unwrap();
         assert_eq!(db.get_item_payload(id).unwrap().1, "picked text");
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_concealed_selection_is_left_unread_unless_the_setting_is_off() {
+        let dir = std::env::temp_dir().join(format!("ortu-concealed-{}", std::process::id()));
+        let db = crate::db::ClipboardDB::open(Some(&dir)).unwrap();
+        let types = ["x-kde-passwordManagerHint".to_string()];
+        let unread = || -> Result<String, String> { panic!("a private clipboard was read") };
+
+        assert_eq!(super::record_selection(&db, &types, unread, |_| false), Ok(None));
+        assert!(db.get_history(None).unwrap().is_empty());
+        db.set_setting("skip_concealed_clips", "0").unwrap();
+        let read = || Ok("hunter2".to_string());
+        assert!(super::record_selection(&db, &types, read, |_| false).unwrap().is_some());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_selection_is_recorded_while_capture_is_paused() {
+        let dir = std::env::temp_dir().join(format!("ortu-paused-{}", std::process::id()));
+        let db = crate::db::ClipboardDB::open(Some(&dir)).unwrap();
+        db.set_setting("capture_paused", "1").unwrap();
+        let unread = || -> Result<String, String> { panic!("read while paused") };
+
+        assert_eq!(super::record_selection(&db, &[], unread, |_| false), Ok(None));
+        assert!(db.get_history(None).unwrap().is_empty());
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }

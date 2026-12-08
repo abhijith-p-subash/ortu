@@ -56,6 +56,15 @@ fn skip_private_enabled(setting: Option<&str>) -> bool {
     setting != Some("0")
 }
 
+/// Whether a clipboard offering `types` must be left unread.
+pub(crate) fn skips_clip(db: Option<&ClipboardDB>, types: &[String]) -> bool {
+    has_private_marker(types)
+        && skip_private_enabled(
+            db.and_then(|db| db.get_setting("skip_concealed_clips").ok().flatten())
+                .as_deref(),
+        )
+}
+
 /// Hash of the secret Ortu last put on the clipboard itself. The listener skips
 /// it, otherwise using a masked entry would record it again in clear.
 static OWN_SECRET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -515,7 +524,7 @@ fn pasteboard_change_count() -> i64 {
 /// Type identifiers currently on the system pasteboard (macOS). Checked once
 /// per change so clips other apps mark as private are never read or stored.
 #[cfg(target_os = "macos")]
-fn pasteboard_types() -> Vec<String> {
+pub(crate) fn pasteboard_types() -> Vec<String> {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
     unsafe {
@@ -557,7 +566,7 @@ unsafe fn types_on(pb: *mut objc::runtime::Object) -> Vec<String> {
 
 /// MIME types offered by the current Wayland selection. Empty on X11.
 #[cfg(target_os = "linux")]
-fn pasteboard_types() -> Vec<String> {
+pub(crate) fn pasteboard_types() -> Vec<String> {
     use wl_clipboard_rs::paste::{get_mime_types, ClipboardType, Seat};
 
     get_mime_types(ClipboardType::Regular, Seat::Unspecified)
@@ -567,7 +576,7 @@ fn pasteboard_types() -> Vec<String> {
 
 /// The privacy formats present on the Windows clipboard.
 #[cfg(target_os = "windows")]
-fn pasteboard_types() -> Vec<String> {
+pub(crate) fn pasteboard_types() -> Vec<String> {
     use clipboard_win::{is_format_avail, raw, register_format, Clipboard};
 
     let present = |name: &str| register_format(name).filter(|f| is_format_avail(f.get()));
@@ -674,13 +683,9 @@ pub fn start_listener(host: impl CaptureHost) {
 
             // Clips an app marked private (password managers, text expanders)
             // are dropped unread.
-            if has_private_marker(&pasteboard_types()) {
-                let setting = host.db()
-                    .and_then(|db| db.get_setting("skip_concealed_clips").ok().flatten());
-                if skip_private_enabled(setting.as_deref()) {
-                    gate.done();
-                    continue;
-                }
+            if skips_clip(host.db(), &pasteboard_types()) {
+                gate.done();
+                continue;
             }
 
             // 1. File selection (macOS) — handled before text so a Finder copy

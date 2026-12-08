@@ -18,7 +18,8 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -201,10 +202,7 @@ impl Popup {
     fn paste_next(&mut self) {
         let Some(id) = self.next_in_stack() else { return };
         let (db, data_dir) = (self.db.clone(), self.data_dir.clone());
-        std::thread::spawn(move || {
-            // One at a time: a second request must not replace the clipboard before the first paste.
-            static PASTING: Mutex<()> = Mutex::new(());
-            let _turn = PASTING.lock();
+        in_turn(move || {
             if let Err(e) = paste::copy_item(&db, id, || crypto::get_or_create_key(&data_dir)) {
                 return eprintln!("cannot copy the entry: {e}");
             }
@@ -216,6 +214,8 @@ impl Popup {
             if let Err(e) = paste::send_paste_shortcut(&db) {
                 eprintln!("paste failed: {e}");
             }
+            // Let the target read the clipboard before the next turn replaces it.
+            std::thread::sleep(Duration::from_millis(300));
         });
     }
 
@@ -226,7 +226,7 @@ impl Popup {
         }
         let host = capture::Host { db: self.db.clone(), data_dir: self.data_dir.clone(), paused: self.paused.clone() };
         let me = self.me.clone();
-        std::thread::spawn(move || {
+        in_turn(move || {
             let protected = |text: &str| ortu_core::clipboard::is_protected(&host, text);
             match paste::copy_selection(&host.db, protected) {
                 Ok(Some(id)) => me.update(move |s, _| {
@@ -261,7 +261,7 @@ impl Popup {
 
     fn move_pick(&mut self, to: Move, tx: &mut Tx) {
         let Some(picker) = &mut self.picker else { return };
-        let rows = browse::choices(&self.list.groups, &picker.name.text);
+        let rows = browse::choices(&self.list.groups, &self.list.system, &picker.name.text);
         picker.picked = browse::moved(picker.picked, rows.len(), 1, to);
         if let Some(choice) = rows.get(picker.picked) {
             tx.scroll_into_view(choice_key(choice));
@@ -293,7 +293,7 @@ impl Popup {
 
     fn pick_selected(&mut self, tx: &mut Tx) {
         let Some(picker) = &self.picker else { return };
-        let rows = browse::choices(&self.list.groups, &picker.name.text);
+        let rows = browse::choices(&self.list.groups, &self.list.system, &picker.name.text);
         if let Some(choice) = rows.get(picker.picked) {
             self.pick(choice.clone(), tx);
         }
@@ -722,7 +722,7 @@ fn choice_key(choice: &Choice) -> String {
     }
 }
 
-fn picker_view(picker: &Picker, groups: &[String], dark: bool) -> El {
+fn picker_view(picker: &Picker, listing: &Listing, dark: bool) -> El {
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
     let field = text_input(&picker.name, type_::BODY.lh(26.0))
@@ -744,7 +744,7 @@ fn picker_view(picker: &Picker, groups: &[String], dark: bool) -> El {
             tx.scroll_to_y(PICKER_LIST, 0.0);
         });
     let mut list = col().key(PICKER_LIST).grow(1.0).w_full().gap(2.0).scroll(ScrollSpec::default());
-    for (n, choice) in browse::choices(groups, &picker.name.text).into_iter().enumerate() {
+    for (n, choice) in browse::choices(&listing.groups, &listing.system, &picker.name.text).into_iter().enumerate() {
         let label = match &choice {
             Choice::Existing(name) => name.clone(),
             Choice::New(name) => format!("Create \u{201c}{name}\u{201d}"),
@@ -997,7 +997,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         root = root.child(confirm_view(question, s.dark.get()));
     }
     if let Some(picker) = &s.picker {
-        root = root.child(picker_view(picker, &s.list.groups, s.dark.get()));
+        root = root.child(picker_view(picker, &s.list, s.dark.get()));
     }
     root
 }
@@ -1041,6 +1041,25 @@ fn listen(me: AppHandle<Popup>) {
     });
 }
 
+/// Runs clipboard jobs one at a time, in the order they were asked, away from the UI thread.
+fn in_turn(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: OnceLock<Sender<Job>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (queue, jobs) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for job in jobs {
+                // A job that panics must not end the queue.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        });
+        queue
+    });
+    if queue.send(Box::new(job)).is_err() {
+        eprintln!("the clipboard queue is gone");
+    }
+}
+
 fn saved_size(db: &ClipboardDB) -> (f32, f32) {
     browse::popup_size(db.get_setting("popup_size").ok().flatten().as_deref())
 }
@@ -1051,6 +1070,10 @@ fn ask(request: Request) -> std::io::Result<()> {
 }
 
 fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popup, Waker)>) -> App<Popup> {
+    // Finishes any encryption a previous run could not complete.
+    if let Err(e) = db.seal_secure_groups(|| crypto::get_or_create_key(&data_dir)) {
+        eprintln!("cannot encrypt secure groups: {e}");
+    }
     let size = saved_size(&db);
     let spec = AppSpec::<Popup> { setup, ..AppSpec::new("Ortu Rune popup", size, || unreachable!(), view) };
     let app = App::new(spec).app_id("ortu-rune-popup").keep_running();
@@ -1437,6 +1460,46 @@ mod tests {
 
         drop((rt, db));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn starting_seals_what_a_previous_run_left_in_a_secure_group() {
+        let (dir, db, rt) = start("reseal", |db| {
+            let id = db.insert_item("hunter2".into(), None).unwrap();
+            db.create_group("Vault".into()).unwrap();
+            db.add_to_group(id, "Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+        });
+        let id = db.get_history(Some("category:Vault".into())).unwrap()[0].id;
+        assert!(db.get_item_payload(id).unwrap().1.starts_with("enc:v1:"));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn the_picker_never_offers_to_create_a_system_group() {
+        let (dir, db, mut rt) = start("picker-system", |db| {
+            db.insert_image("hash", b"png", b"thumb").unwrap();
+            db.insert_item("alpha".into(), None).unwrap();
+        });
+        let alpha = id_of(&db, "alpha");
+        click(&mut rt, &format!("file-{alpha}"));
+        typed(&mut rt, "iMAGES");
+        plain(&mut rt, Key::Enter);
+        assert!(!texts(&rt).iter().any(|t| t.starts_with("Create") || t.contains("UNIQUE")));
+        assert!(db.get_categories().unwrap().is_empty());
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn clipboard_jobs_run_one_at_a_time_in_order() {
+        let (done, order) = std::sync::mpsc::channel();
+        let first = done.clone();
+        super::in_turn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            first.send(1).unwrap();
+        });
+        super::in_turn(move || done.send(2).unwrap());
+        assert_eq!((order.recv().unwrap(), order.recv().unwrap()), (1, 2));
     }
 
     #[test]
