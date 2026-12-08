@@ -1,4 +1,11 @@
-//! Interface-independent core of Ortu: storage and encryption.
+//! Interface-independent core of Ortu: storage, encryption and clipboard capture.
 
+// The `objc` macros expand to cfgs the compiler does not know.
+#![allow(unexpected_cfgs)]
+
+pub mod clipboard;
 pub mod crypto;
 pub mod db;
+pub mod files;
+#[cfg(target_os = "linux")]
+mod wayland_watch;

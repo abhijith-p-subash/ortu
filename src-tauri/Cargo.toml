@@ -41,8 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
-# wayland-data-control lets the background listener read the clipboard on
-# Wayland without needing a focused window (Linux only; no effect elsewhere).
+# wayland-data-control lets the app write the clipboard on Wayland without a
+# focused window (Linux only; no effect elsewhere).
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 regex = "1.12.2"
 chrono = "0.4.42"
@@ -64,23 +64,14 @@ enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 base64 = "0.22"
 urlencoding = "2.1"
-# Image clipboard support: encode/decode common formats + thumbnails, content hashing for dedup.
+# Decodes stored images to put them back on the clipboard.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-sha2 = "0.10"
-# Field-level encryption for sensitive (masked) clipboard items.
-aes-gcm = "0.10"
 getrandom = "0.2"
 
 # The updater is desktop-only; keep it out of any future mobile build.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
 
-# All already in the tree through arboard; used to read privacy markers and to
-# be told when the clipboard changes.
-[target.'cfg(target_os = "linux")'.dependencies]
-wl-clipboard-rs = "0.9"
-wayland-client = "0.31"
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.25"
@@ -90,6 +81,5 @@ objc = "0.2"
 # Reads back the HKCU Run entry so a stale autostart path can be detected.
 # Already in the tree via tauri-plugin-autostart, so this costs no build time.
 winreg = "0.55"
-clipboard-win = "5.4"
 raw-window-handle = "0.6"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }

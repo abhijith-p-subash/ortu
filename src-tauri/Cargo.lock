@@ -6,11 +6,9 @@ version = 4
 name = "Ortu"
 version = "2.2.4"
 dependencies = [
- "aes-gcm",
  "arboard",
  "base64 0.22.1",
  "chrono",
- "clipboard-win",
  "cocoa",
  "enigo",
  "getrandom 0.2.16",
@@ -23,7 +21,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "sysinfo",
  "tauri",
  "tauri-build",
@@ -39,11 +36,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "urlencoding",
- "wayland-client",
- "wayland-protocols-wlr",
  "windows 0.61.3",
  "winreg 0.55.0",
- "wl-clipboard-rs",
 ]
 
 [[package]]
@@ -3282,13 +3276,21 @@ name = "ortu-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "arboard",
  "base64 0.22.1",
  "chrono",
+ "clipboard-win",
+ "cocoa",
  "getrandom 0.2.16",
- "regex",
+ "image",
+ "objc",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "wl-clipboard-rs",
 ]
 
 [[package]]
