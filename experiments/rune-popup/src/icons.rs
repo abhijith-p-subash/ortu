@@ -35,6 +35,11 @@ stroked!(DATABASE, r#"<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1
 stroked!(CODE, r#"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"#);
 stroked!(TAG, r#"<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>"#);
 
+stroked!(COPY, r#"<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#);
+stroked!(LOCK, r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#);
+stroked!(HELP, r#"<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>"#);
+stroked!(CLOSE, r#"<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>"#);
+
 /// The icon of an entry's category, matched as the app's popup does.
 pub fn of_category(category: Option<&str>) -> &'static Icon {
     let Some(c) = category.map(str::to_lowercase) else { return &FILES };

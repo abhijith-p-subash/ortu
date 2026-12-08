@@ -19,6 +19,12 @@ pub struct Entry {
     pub groups: Vec<String>,
     /// When it was last copied, in local time.
     pub time: String,
+    /// The same as stored, in UTC.
+    pub created_at: String,
+    /// A copied set of files: the preview holds one path per line.
+    pub files: bool,
+    /// Typed in by the user instead of copied.
+    pub manual: bool,
 }
 
 /// The hour for today's entries, the date as well for older ones. `created_at` is UTC.
@@ -90,6 +96,9 @@ impl From<ClipboardItem> for Entry {
             pinned: item.is_permanent,
             groups: item.groups,
             time: when(&item.created_at, Local::now()),
+            created_at: item.created_at,
+            files: item.content_type == "files",
+            manual: item.is_manual,
         }
     }
 }

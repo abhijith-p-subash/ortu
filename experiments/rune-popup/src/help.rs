@@ -39,6 +39,27 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ],
     ),
     (
+        "Main window",
+        &[
+            (All, "\u{2191} / \u{2193}, Ctrl+J / Ctrl+K", "Move the selection"),
+            (All, "Page Up / Page Down, Home / End", "Move a page, or go to either end"),
+            (All, "Enter or click", "Copy the entry; it is not pasted and the window stays (a click on a pinned card only selects it)"),
+            (All, "{mod}+1 \u{2026} {mod}+9", "Copy one of the first nine entries"),
+            (All, "{mod}+L or right click", "Full preview, with the same keys and zoom as in the popup"),
+            (All, "{mod}+P", "Pin or unpin"),
+            (All, "{mod}+S", "Add to the paste stack"),
+            (All, "{mod}+C", "Add to a group"),
+            (Mac, "Delete or Cmd+Backspace", "Delete the entry"),
+            (Linux, "Delete or Super+Backspace", "Delete the entry"),
+            (All, "{mod}+,", "Settings and help"),
+            (All, "Esc", "Close the window; Ortu keeps running"),
+            (All, "Sidebar", "All history, URLs, text, images, files, or one group"),
+            (All, "Top bar", "Pause or resume capture, the paste stack, settings and help"),
+            (Mac, "Open it", "\"Open Ortu\" in the menu bar icon"),
+            (Linux, "Open it", "\"Open Ortu\" in the tray menu, or run ortu-rune-popup --main"),
+        ],
+    ),
+    (
         "Search",
         &[
             (All, "words", "Search contents, labels and group names"),
@@ -83,7 +104,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
         &[
             (All, "1. Queue", "{mod}+S or the stack button in the popup, or copy to stack from any app"),
             (All, "2. Paste", "Each \"paste next\" pastes the oldest queued entry and takes it off"),
-            (All, "3. Clear", "The Clear button in the popup's banner empties the stack; quitting does too"),
+            (All, "3. Clear", "Clear in the popup's banner or in the main window's stack list empties it; quitting does too"),
             (All, "Not queued", "From another app: secure-group text, clips marked confidential (unless that setting is off), or anything while capture is paused"),
         ],
     ),
@@ -98,6 +119,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             (Linux, "--show", "Open the popup"),
             (Linux, "--paste-next", "Paste next from the stack"),
             (Linux, "--copy-stack", "Copy the selection to the stack"),
+            (Linux, "--main", "Open the main window"),
             (Linux, "--settings", "Open this window"),
         ],
     ),
@@ -127,7 +149,7 @@ mod tests {
     use rune::{Key, KeyEvent, Mods};
 
     use super::*;
-    use crate::browse::{Context, Mode, action};
+    use crate::browse::{Context, Mode, action, main_action};
 
     fn keys(mac: bool) -> String {
         sections(mac).flat_map(|(_, rows)| rows).map(|(keys, _)| keys + "\n").collect()
@@ -148,13 +170,27 @@ mod tests {
     }
 
     #[test]
+    fn every_command_shortcut_of_the_main_window_is_listed() {
+        let cx = Context { mode: Mode::List, in_group: false, query_empty: true, selection: false, repeat: false, image: false };
+        let mods = Mods { cmd: true, ctrl: true, ..Mods::default() };
+        let (_, rows) = sections(false).find(|(title, _)| *title == "Main window").unwrap();
+        let listed: String = rows.into_iter().map(|(keys, _)| keys + "\n").collect();
+        for c in ('a'..='z').chain('0'..='9').chain([',', '.', '/', '-', '=']) {
+            if main_action(&KeyEvent { key: Key::Command(c), mods }, cx).is_some() {
+                let c = if ('2'..='8').contains(&c) { '1' } else { c.to_ascii_uppercase() };
+                assert!(listed.contains(&format!("Ctrl+{c}")), "Ctrl+{c} is not in the help");
+            }
+        }
+    }
+
+    #[test]
     fn keys_are_written_for_the_system_in_use() {
         let (mac, linux) = (keys(true), keys(false));
         for key in ["Cmd+C", "Cmd+,", "Cmd+Ctrl+V", "Cmd+Ctrl+B", "Cmd+Ctrl+C", "Cmd+Backspace"] {
             assert!(mac.contains(key), "{key}");
         }
         assert!(!mac.contains("--paste-next") && !mac.contains("{mod}"));
-        for key in ["Ctrl+C", "Ctrl+,", "--show", "--paste-next", "--copy-stack", "--settings", "/pattern/", "category:"] {
+        for key in ["Ctrl+C", "Ctrl+,", "--show", "--paste-next", "--copy-stack", "--settings", "--main", "/pattern/", "category:"] {
             assert!(linux.contains(key), "{key}");
         }
         assert!(!linux.contains("Cmd") && !linux.contains("{mod}"));

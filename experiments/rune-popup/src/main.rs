@@ -6,23 +6,27 @@
 //! `ortu-rune-popup --paste-next` pastes the next entry of the paste stack (Cmd+Ctrl+B);
 //! `ortu-rune-popup --copy-stack` copies the focused application's selection into the stack
 //! (Cmd+Ctrl+C);
-//! `ortu-rune-popup --settings` opens the settings window, which also has the help.
+//! `ortu-rune-popup --settings` opens the settings window, which also has the help;
+//! `ortu-rune-popup --main` opens the main window (also "Open Ortu" in the tray).
 
 mod browse;
 mod capture;
 mod entry;
 mod help;
 mod icons;
+mod main_window;
 mod palette;
+mod picker;
 mod prefs;
+mod preview;
 mod settings;
 mod tray;
+mod ui;
 
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,14 +38,18 @@ use rune::tok::{self, type_};
 use rune::Tray;
 use rune::{MacWindowOptions, QuitResponse};
 use rune::{
-    App, AppHandle, AppSpec, Color, Cursor, Cx, El, GrowthSpec, Icon, Image, ImageCache, KeyEvent, ScrollSpec,
-    SurfaceFit, TextEdit, Tx, Waker, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
+    App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Icon, Image, ImageCache, KeyEvent, ScrollSpec, SurfaceFit,
+    TextEdit, Tx, Waker, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
 
 use browse::{Action, Choice, Context, Listing, Mode, Move, Request};
-use entry::Preview;
+use main_window::Main;
 use palette::{Palette, palette};
+use picker::{Picker, Picks};
 use prefs::Appearance;
+use preview::{Previews, Shown};
+use settings::Settings;
+use ui::{confirm_view, folder, icon_button, kbd, rule, small};
 
 /// A card and the space under it. The selected card may be taller.
 const ROW: f32 = 66.0;
@@ -50,10 +58,6 @@ const CARD: f32 = 60.0;
 const CARD_LINE: f32 = 18.0;
 /// The entry count and the key hints under the list.
 const FOOTER: f32 = 24.0;
-/// The full preview: its title bar, its footer and the space around its body.
-const PREVIEW_TITLE: f32 = 36.0;
-const PREVIEW_FOOTER: f32 = 36.0;
-const PREVIEW_PADDING: f32 = 12.0;
 const SIZE: (f32, f32) = browse::DEFAULT_SIZE;
 const HEADER: f32 = 56.0;
 /// Type filters next to the search: icon, name and the one the history search knows.
@@ -62,9 +66,6 @@ const KINDS: [(&Icon, &str, &str); 3] =
 const LIST_PADDING: f32 = 6.0;
 /// The paste stack banner, shown while something is queued.
 const BANNER: f32 = 30.0;
-const PICKER_LIST: &str = "picker-list";
-/// How far an arrow key scrolls the preview.
-const LINE: f32 = 40.0;
 /// How often the retention limits are applied while running, as in the app.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
@@ -89,6 +90,10 @@ struct Popup {
     dark: Cell<bool>,
     /// The settings window, once opened.
     settings: Option<WindowHandle>,
+    settings_view: Option<AppHandle<Settings>>,
+    /// The main window, once opened, and the way to its state.
+    main: Option<WindowHandle>,
+    main_view: Option<AppHandle<Main>>,
     /// Row of the selection, group rows first.
     picked: usize,
     preview: Option<Shown>,
@@ -100,47 +105,6 @@ struct Popup {
     /// Entry waiting for the deletion to be confirmed, and the question.
     deleting: Option<(i64, &'static str)>,
     me: AppHandle<Popup>,
-}
-
-/// The open "add to group" picker.
-struct Picker {
-    /// The entry being filed.
-    id: i64,
-    /// Filters the groups, or names a new one.
-    name: TextEdit,
-    picked: usize,
-    error: Option<String>,
-}
-
-/// The open full preview.
-struct Shown {
-    id: i64,
-    title: String,
-    content: Preview,
-    image: Option<Picture>,
-    /// The image's scale over its real pixels; `None` fits it to the window.
-    zoom: Option<f32>,
-    /// How far right and down it is scrolled.
-    offset: Rc<Cell<[f32; 2]>>,
-}
-
-/// The image of the open preview.
-struct Picture {
-    /// Missing when nothing can decode it, as in a headless run.
-    pixels: Option<Image>,
-    /// Its real width and height.
-    size: (f32, f32),
-}
-
-/// The scale an image preview is drawn at in a window of this size.
-fn scale_of(zoom: Option<f32>, image: (f32, f32), window: (f32, f32)) -> f32 {
-    zoom.unwrap_or_else(|| browse::fit_scale(image, preview_room(window)))
-}
-
-/// What the preview body leaves for its content.
-fn preview_room(window: (f32, f32)) -> (f32, f32) {
-    let chrome = PREVIEW_TITLE + PREVIEW_FOOTER + 2.0;
-    (window.0 - 2.0 * PREVIEW_PADDING, window.1 - chrome - 2.0 * PREVIEW_PADDING)
 }
 
 impl Popup {
@@ -173,6 +137,17 @@ impl Popup {
         if self.deleting.is_some_and(|(id, _)| gone(id)) {
             self.deleting = None;
         }
+        self.tell_main();
+    }
+
+    /// Hands an open main window the paste stack and the pause, and has it read again.
+    fn tell_main(&self) {
+        let Some(main) = &self.main_view else { return };
+        if self.main.as_ref().is_some_and(WindowHandle::is_closed) {
+            return;
+        }
+        let (stack, paused) = (self.stack.clone(), self.paused.load(Ordering::Relaxed));
+        main.update(move |m, _| m.sync(stack, paused));
     }
 
     /// Opens the settings window, or brings the open one to the front.
@@ -180,9 +155,43 @@ impl Popup {
         match &self.settings {
             Some(window) if !window.is_closed() => window.open(),
             _ => {
-                let window = rune::open_window(settings::window(self.db.clone(), self.me.clone()));
+                let (spec, view) = settings::window(self.db.clone(), self.me.clone());
+                let window = rune::open_window(spec);
                 window.open();
                 self.settings = Some(window);
+                self.settings_view = Some(view);
+            }
+        }
+    }
+
+    /// Opens the settings window on its Help part.
+    fn open_help(&mut self) {
+        self.open_settings();
+        if let Some(view) = &self.settings_view {
+            view.update(|s, _| s.show(true));
+        }
+    }
+
+    /// Opens the main window, or brings the open one to the front.
+    fn open_main(&mut self) {
+        match &self.main {
+            Some(window) if !window.is_closed() => {
+                window.open();
+                self.tell_main();
+            }
+            _ => {
+                let paused = self.paused.load(Ordering::Relaxed);
+                let (spec, view) = main_window::window(
+                    self.data_dir.clone(),
+                    self.db.clone(),
+                    self.me.clone(),
+                    self.stack.clone(),
+                    paused,
+                );
+                let window = rune::open_window(spec);
+                window.open();
+                self.main = Some(window);
+                self.main_view = Some(view);
             }
         }
     }
@@ -195,6 +204,7 @@ impl Popup {
         if let Some(tray) = &self.tray {
             tray::refresh(tray, paused);
         }
+        self.tell_main();
     }
 
     /// Resets the popup, as each opening of it does.
@@ -246,13 +256,26 @@ impl Popup {
     fn push_stack(&mut self, id: i64) {
         if !self.stack.contains(&id) {
             self.stack.push(id);
+            self.tell_main();
         }
+    }
+
+    fn unqueue(&mut self, id: i64) {
+        self.stack.retain(|&queued| queued != id);
+        self.tell_main();
+    }
+
+    fn clear_stack(&mut self) {
+        self.stack.clear();
+        self.tell_main();
     }
 
     /// Takes the entry to paste now off the stack.
     fn next_in_stack(&mut self) -> Option<i64> {
         self.prune_stack();
-        (!self.stack.is_empty()).then(|| self.stack.remove(0))
+        let next = (!self.stack.is_empty()).then(|| self.stack.remove(0));
+        self.tell_main();
+        next
     }
 
     /// Copies and pastes the next queued entry, away from the UI thread.
@@ -281,7 +304,7 @@ impl Popup {
         if !may_send_keys() {
             return;
         }
-        let host = capture::Host { db: self.db.clone(), data_dir: self.data_dir.clone(), paused: self.paused.clone() };
+        let host = self.capture_host();
         let me = self.me.clone();
         in_turn(move || {
             let protected = |text: &str| ortu_core::clipboard::is_protected(&host, text);
@@ -297,64 +320,39 @@ impl Popup {
         });
     }
 
+    fn capture_host(&self) -> capture::Host {
+        capture::Host {
+            db: self.db.clone(),
+            data_dir: self.data_dir.clone(),
+            paused: self.paused.clone(),
+            popup: self.me.clone(),
+        }
+    }
+
     fn serve(&mut self, request: Request, tx: &mut Tx) {
         match request {
             Request::Show => self.open(tx),
             Request::PasteNext => self.paste_next(),
             Request::CopyStack => self.copy_to_stack(),
             Request::Settings => self.open_settings(),
+            Request::Main => self.open_main(),
         }
     }
 
     fn open_picker(&mut self, id: i64) {
-        let mut name = TextEdit::new("");
-        name.focused = true;
         self.query.focused = false;
-        self.picker = Some(Picker { id, name, picked: 0, error: None });
-    }
-
-    fn close_picker(&mut self) {
-        self.picker = None;
-        self.query.focused = true;
+        self.picker = Some(Picker::new(id));
     }
 
     fn move_pick(&mut self, to: Move, tx: &mut Tx) {
-        let Some(picker) = &mut self.picker else { return };
-        let rows = browse::choices(&self.list.groups, &self.list.system, &picker.name.text);
-        picker.picked = browse::moved(picker.picked, rows.len(), 1, to);
-        if let Some(choice) = rows.get(picker.picked) {
-            tx.scroll_into_view(choice_key(choice));
-        }
-    }
-
-    /// Files the picker's entry into the chosen group; a refusal stays on screen.
-    fn pick(&mut self, choice: Choice, tx: &mut Tx) {
-        let Some(id) = self.picker.as_ref().map(|p| p.id) else { return };
-        let created = match &choice {
-            Choice::New(name) => self.db.create_group(name.clone()).map(drop).map_err(|e| e.to_string()),
-            Choice::Existing(_) => Ok(()),
-        };
-        let key = || crypto::get_or_create_key(&self.data_dir);
-        let filed = created.and_then(|()| self.db.add_to_group_and_seal(id, choice.name(), key));
-        match filed {
-            Ok(()) => {
-                self.close_picker();
-                self.reload();
-                self.reveal(tx);
-            }
-            Err(e) => {
-                if let Some(picker) = &mut self.picker {
-                    picker.error = Some(e);
-                }
-            }
+        if let Some(picker) = &mut self.picker {
+            picker.move_by(&self.list, to, tx);
         }
     }
 
     fn pick_selected(&mut self, tx: &mut Tx) {
-        let Some(picker) = &self.picker else { return };
-        let rows = browse::choices(&self.list.groups, &self.list.system, &picker.name.text);
-        if let Some(choice) = rows.get(picker.picked) {
-            self.pick(choice.clone(), tx);
+        if let Some(choice) = self.picker.as_ref().and_then(|p| p.choice(&self.list)) {
+            self.pick(choice, tx);
         }
     }
 
@@ -440,9 +438,13 @@ impl Popup {
             }
             Action::Preview => self.open_preview(),
             Action::ClosePreview => self.close_preview(),
-            Action::Scroll(to) => self.scroll_preview(to, tx),
-            Action::Zoom(factor) => self.zoom_by(factor),
-            Action::ZoomFit => self.set_zoom(None),
+            Action::Scroll(to) => {
+                if let Some(shown) = &self.preview {
+                    preview::scroll(shown, to, tx);
+                }
+            }
+            Action::Zoom(factor) => preview::zoom_by(self, factor),
+            Action::ZoomFit => preview::zoom_fit(self),
             // A group shows every type: the filters are not on screen there.
             Action::Filter(kind) => {
                 if self.group.is_none() {
@@ -469,7 +471,8 @@ impl Popup {
             Action::ClosePicker => self.close_picker(),
             Action::LeaveGroup => self.leave_group(tx),
             Action::Close => tx.close_window(),
-            Action::Ignore => {}
+            // `File` is a main window key.
+            Action::File | Action::Ignore => {}
         }
         true
     }
@@ -537,6 +540,7 @@ impl Popup {
         }
         self.reload();
         self.reveal(tx);
+        self.tell_main();
     }
 
     /// Chooses a type filter, or drops it when it is the chosen one.
@@ -560,71 +564,14 @@ impl Popup {
         }
         self.reload();
         self.reveal(tx);
+        self.tell_main();
     }
 
     fn open_preview(&mut self) {
         let Some(entry) = self.list.entry(self.picked) else { return };
-        let image = (entry.preview == Preview::Image)
-            .then(|| self.db.get_item_image(entry.id).ok())
-            .flatten()
-            .and_then(|png| {
-                let reader = image::ImageReader::new(std::io::Cursor::new(&png)).with_guessed_format().ok()?;
-                let (width, height) = reader.into_dimensions().ok()?;
-                let pixels = self.cache.as_ref().map(|cache| cache.load(png));
-                Some(Picture { pixels, size: (width.max(1) as f32, height.max(1) as f32) })
-            });
-        self.preview = Some(Shown {
-            id: entry.id,
-            title: entry.description.clone().unwrap_or_else(|| "Preview".to_owned()),
-            content: entry.preview.clone(),
-            image,
-            zoom: None,
-            offset: Rc::default(),
-        });
+        self.preview = Some(Shown::new(entry, &self.db, self.cache.as_ref()));
         // Typing must reach the preview's keys, not an input method of the search field.
         self.query.focused = false;
-    }
-
-    fn close_preview(&mut self) {
-        self.preview = None;
-        self.query.focused = true;
-    }
-
-    fn set_zoom(&mut self, zoom: Option<f32>) {
-        if let Some(shown) = &mut self.preview {
-            shown.zoom = zoom;
-        }
-    }
-
-    fn zoom_by(&mut self, factor: f32) {
-        let window = self.size.get();
-        let Some(shown) = &mut self.preview else { return };
-        let Some(picture) = &shown.image else { return };
-        shown.zoom = Some(browse::zoomed(scale_of(shown.zoom, picture.size, window), factor));
-    }
-
-    /// A click on the image goes to its real size, and back to fitting.
-    fn toggle_zoom(&mut self) {
-        let fits = self.preview.as_ref().is_some_and(|p| p.zoom.is_none());
-        self.set_zoom(fits.then_some(1.0));
-    }
-
-    fn scroll_preview(&self, to: Move, tx: &mut Tx) {
-        let Some(shown) = &self.preview else { return };
-        let [x, y] = shown.offset.get();
-        match to {
-            Move::Up => tx.scroll_to_y(PREVIEW_BODY, (y - LINE).max(0.0)),
-            Move::Down => tx.scroll_to_y(PREVIEW_BODY, y + LINE),
-            Move::Left => tx.scroll_to_x(PREVIEW_BODY, (x - LINE).max(0.0)),
-            Move::Right => tx.scroll_to_x(PREVIEW_BODY, x + LINE),
-            Move::PageUp => tx.scroll_page(PREVIEW_BODY, -1),
-            Move::PageDown => tx.scroll_page(PREVIEW_BODY, 1),
-            Move::Home => tx.scroll_to(PREVIEW_BODY, 0.0, 0.0),
-            Move::End => {
-                tx.scroll_to_x(PREVIEW_BODY, 0.0);
-                tx.scroll_to_bottom_instant(PREVIEW_BODY);
-            }
-        }
     }
 
     /// The list keeps its place when entries arrive above it, so go back to the top.
@@ -638,8 +585,6 @@ impl Popup {
         self.me.open();
     }
 }
-
-const PREVIEW_BODY: &str = "preview-body";
 
 /// Whether keystrokes may be sent to other applications; says how to allow it when not.
 fn may_send_keys() -> bool {
@@ -656,47 +601,6 @@ fn dismiss(tx: &mut Tx) {
     // On macOS the popup is a non-activating panel: the application underneath
     // never stops being the active one.
     tx.close_window();
-}
-
-/// Small text: times, hints and tags.
-fn small(size: f32, weight: f32) -> tok::TextStyle {
-    tok::TextStyle::new(size, weight).lh(size + 3.0)
-}
-
-/// A keyboard key, as the app draws one.
-fn kbd(label: impl Into<String>, size: f32, p: &Palette) -> El {
-    row()
-        .px(4.0)
-        .py(1.0)
-        .radius(4.0)
-        .center()
-        .fill(p.overlay.alpha(0.08))
-        .border(1.0, p.overlay.alpha(0.16))
-        .child(text(label.into()).font(small(size, 600.0).mono()).color(p.fg.alpha(0.7)))
-}
-
-/// The accent tinted folder in front of a group.
-fn folder(p: &Palette) -> El {
-    row().size(22.0, 22.0).radius(8.0).center().fill(p.accent.alpha(0.1)).child(icon(&icons::FOLDER, 11.0).color(p.accent.alpha(0.6)))
-}
-
-/// A hairline between two parts of the popup.
-fn rule(colour: Color) -> El {
-    el().h(1.0).w_full().fill(colour)
-}
-
-/// A square button holding only an icon, named for assistive technology and on hover.
-fn icon_button(key: String, drawing: &'static Icon, name: &'static str, ink: Color, fill: Color) -> El {
-    row()
-        .key(key)
-        .size(22.0, 22.0)
-        .radius(6.0)
-        .center()
-        .fill(fill)
-        .label(name)
-        .help(name)
-        .hover(ink.alpha(0.08))
-        .child(icon(drawing, 14.0).color(ink))
 }
 
 fn list_row(s: &Popup, n: usize) -> El {
@@ -822,209 +726,6 @@ fn list_row(s: &Popup, n: usize) -> El {
         s.activate(tx);
     });
     col().key(s.row_key(n)).w_full().pb(ROW - CARD).child(card)
-}
-
-fn choice_key(choice: &Choice) -> String {
-    match choice {
-        Choice::Existing(name) => format!("pick-{name}"),
-        Choice::New(_) => "pick+new".to_owned(),
-    }
-}
-
-fn picker_view(picker: &Picker, listing: &Listing, p: Palette) -> El {
-    let field = text_input(&picker.name, type_::BODY.lh(26.0))
-        .key("picker-name")
-        .label("Group name")
-        .single_line()
-        .grow(1.0)
-        .color(p.fg.alpha(0.75))
-        .caret(p.fg, p.accent.alpha(0.3))
-        .placeholder("Find or create a group\u{2026}", p.placeholder)
-        .on_edit(|s: &mut Popup| match &mut s.picker {
-            Some(picker) => &mut picker.name,
-            None => &mut s.query,
-        })
-        .on_input_change(|s: &mut Popup, tx| {
-            if let Some(picker) = &mut s.picker {
-                picker.picked = 0;
-                picker.error = None;
-            }
-            tx.scroll_to_y(PICKER_LIST, 0.0);
-        });
-    let mut list = col().key(PICKER_LIST).grow(1.0).w_full().gap(2.0).scroll(ScrollSpec::default());
-    for (n, choice) in browse::choices(&listing.groups, &listing.system, &picker.name.text).into_iter().enumerate() {
-        let label = match &choice {
-            Choice::Existing(name) => name.clone(),
-            Choice::New(name) => format!("Create \u{201c}{name}\u{201d}"),
-        };
-        let on = n == picker.picked;
-        let fill = if on { p.overlay.alpha(0.07) } else { Color::TRANSPARENT };
-        list = list.child(
-            row()
-                .key(choice_key(&choice))
-                .w_full()
-                .h(28.0)
-                .px(8.0)
-                .gap(8.0)
-                .radius(12.0)
-                .center_y()
-                .fill(fill)
-                .hover(p.overlay.alpha(0.05))
-                .child(icon(&icons::FOLDER, 12.0).color(p.accent.alpha(if on { 1.0 } else { 0.4 })))
-                .child(text(label).font(type_::BODY).color(p.fg.alpha(if on { 0.8 } else { 0.5 })).truncate())
-                .on_press_tx(move |s: &mut Popup, tx| s.pick(choice.clone(), tx)),
-        );
-    }
-    let search = row()
-        .h(34.0)
-        .w_full()
-        .px(10.0)
-        .radius(8.0)
-        .center_y()
-        .fill(p.overlay.alpha(0.04))
-        .border(1.0, p.overlay.alpha(0.07));
-    let mut panel = col()
-        .w_full()
-        .h_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(16.0)
-        .fill(p.surface)
-        .border(1.0, p.overlay.alpha(0.08))
-        // A click inside the panel must not close it.
-        .on_press_tx(|_: &mut Popup, _| {})
-        .child(text("ADD TO GROUP").font(small(11.0, 600.0)).color(p.fg.alpha(0.35)))
-        .child(search.child(field));
-    if let Some(error) = &picker.error {
-        panel = panel.child(text(error.clone()).key("picker-error").font(type_::BODY).color(p.accent).wrap());
-    }
-    let typed = picker.name.text.trim();
-    if listing.system.iter().any(|g| g.eq_ignore_ascii_case(typed)) {
-        let reserved = format!("\u{201c}{typed}\u{201d} is a built-in group. Choose another name.");
-        panel = panel.child(text(reserved).font(type_::BODY).color(p.fg.alpha(0.55)).wrap());
-    }
-    col()
-        .key("picker")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(p.scrim)
-        .modal(false, Popup::close_picker)
-        .on_press_tx(|s: &mut Popup, _| s.close_picker())
-        .padding(40.0)
-        .child(panel.child(list))
-}
-
-/// The image at its scale, centred while smaller than the body. A click on it or around it
-/// toggles between fitting and real size.
-fn picture_view(picture: &Picture, zoom: Option<f32>, window: (f32, f32)) -> El {
-    let scale = scale_of(zoom, picture.size, window);
-    let (width, height) = (picture.size.0 * scale, picture.size.1 * scale);
-    let room = preview_room(window);
-    let mut image = el().key("preview-image").size(width, height);
-    if let Some(pixels) = &picture.pixels {
-        image = image.pixels_fit(pixels.pixels(), SurfaceFit::Fit);
-    }
-    col()
-        .key("preview-canvas")
-        .size(width.max(room.0), height.max(room.1))
-        .center()
-        .cursor(if zoom.is_none() { Cursor::ZoomIn } else { Cursor::ZoomOut })
-        .on_press_tx(|s: &mut Popup, _| s.toggle_zoom())
-        .child(image)
-}
-
-fn preview_view(shown: &Shown, p: Palette, window: (f32, f32)) -> El {
-    let note = |message: &'static str| text(message).font(small(12.0, 400.0)).color(p.fg.alpha(0.5)).wrap();
-    let line = p.overlay.alpha(0.08);
-    let content = match &shown.content {
-        Preview::Sealed => note("Encrypted entry: its content is not shown in the preview."),
-        Preview::Text(content) => text(content.clone()).font(tok::TextStyle::new(12.0, 400.0).mono().lh(19.0)).color(p.fg).wrap(),
-        Preview::Image => match &shown.image {
-            Some(picture) => picture_view(picture, shown.zoom, window),
-            None => note("This image could not be loaded."),
-        },
-    };
-    let offset = shown.offset.clone();
-    let mut body = col()
-        .key(PREVIEW_BODY)
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .padding(PREVIEW_PADDING)
-        .on_scroll_offset(move |at| offset.set(at.offset));
-    let mut hint = "Enter: use \u{b7} Esc: back".to_owned();
-    body = if shown.image.is_some() {
-        hint.push_str(" \u{b7} Click: actual size \u{b7} +/\u{2212} or Ctrl+wheel: zoom \u{b7} 0: fit");
-        body.scroll_xy()
-            // Ctrl + wheel and pinches arrive as magnifications, Cmd + wheel as a wheel.
-            .on_magnify(|s: &mut Popup, ev, _| {
-                let factor = match ev.wheel {
-                    // Rune scales 1.2 for each notch; the app zooms 1.25.
-                    true => browse::ZOOM_IN.powf((1.0 + ev.delta).ln() / 1.2_f32.ln()),
-                    false => 1.0 + ev.delta,
-                };
-                if factor.is_finite() && factor > 0.0 {
-                    s.zoom_by(factor);
-                }
-                true
-            })
-            .on_wheel(|s: &mut Popup, ev, _| {
-                if !(ev.mods.cmd || ev.mods.ctrl) {
-                    return false;
-                }
-                // Up zooms in; a trackpad sends many small distances instead of notches.
-                s.zoom_by(browse::ZOOM_IN.powf(ev.ticks.unwrap_or(ev.dy / 100.0)));
-                true
-            })
-    } else {
-        body.scroll(ScrollSpec::default())
-    };
-    col()
-        .key("preview")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(p.surface)
-        .modal(false, Popup::close_preview)
-        .on_secondary_press(|s: &mut Popup, _, _| s.close_preview())
-        .child(row().h(PREVIEW_TITLE).px(12.0).center_y().child(
-            text(shown.title.clone()).font(small(11.0, 600.0)).color(p.highlight).grow(1.0).min_w(0.0).truncate(),
-        ))
-        .child(rule(line))
-        .child(body.child(content))
-        .child(rule(line))
-        .child(row().h(PREVIEW_FOOTER).px(12.0).center_y().child(
-            // Wraps in a narrow window.
-            text(hint).font(small(10.0, 400.0)).color(p.fg.alpha(0.4)).grow(1.0).min_w(0.0).wrap(),
-        ))
-}
-
-fn confirm_view(question: &'static str, p: Palette) -> El {
-    // Keys, not buttons: a click anywhere cancels, so neither may look clickable.
-    let primary = text("Enter: delete").font(small(12.0, 600.0)).color(p.accent);
-    let keys = row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .justify_end()
-        .child(text("Esc: cancel").font(small(12.0, 400.0)).color(p.fg.alpha(0.5)))
-        .child(primary);
-    let panel = col()
-        .w_full()
-        .padding(20.0)
-        .gap(20.0)
-        .radius(16.0)
-        .fill(p.surface)
-        .border(1.0, p.overlay.alpha(0.12))
-        .child(text(question).font(type_::BODY.lh(20.0)).color(p.fg.alpha(0.7)).wrap())
-        .child(keys);
-    col()
-        .key("confirm")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(p.scrim)
-        .modal(false, |s: &mut Popup| s.deleting = None)
-        // A click cancels; only Enter deletes.
-        .on_press_tx(|s: &mut Popup, _| s.deleting = None)
-        .padding(40.0)
-        .center()
-        .child(panel.max_w(320.0))
 }
 
 /// The entry count on the left and the keys on the right.
@@ -1163,7 +864,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             .center_y()
             .hover(p.accent.alpha(0.12))
             .child(text("Clear").font(small(10.0, 400.0)).color(p.fg.alpha(0.4)))
-            .on_press_tx(|s: &mut Popup, _| s.stack.clear());
+            .on_press_tx(|s: &mut Popup, _| s.clear_stack());
         let banner = row()
             .h(BANNER - 1.0)
             .w_full()
@@ -1178,15 +879,63 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     }
     root = root.child(list.min_h(0.0)).child(rule(p.overlay.alpha(0.05))).child(footer(s));
     if let Some(shown) = &s.preview {
-        root = root.child(preview_view(shown, s.palette(), s.size.get()));
+        root = root.child(preview::view::<Popup>(shown, s.palette(), s.size.get(), "use"));
     }
     if let Some((_, question)) = s.deleting {
-        root = root.child(confirm_view(question, s.palette()));
+        root = root.child(confirm_view::<Popup>(question, s.palette(), |s| s.deleting = None, None));
     }
     if let Some(picker) = &s.picker {
-        root = root.child(picker_view(picker, &s.list, s.palette()));
+        root = root.child(picker::view::<Popup>(picker, &s.list, s.palette()));
     }
     root
+}
+
+impl Previews for Popup {
+    fn shown(&mut self) -> &mut Option<Shown> {
+        &mut self.preview
+    }
+
+    fn window_size(&self) -> (f32, f32) {
+        self.size.get()
+    }
+
+    fn close_preview(&mut self) {
+        self.preview = None;
+        self.query.focused = true;
+    }
+}
+
+impl Picks for Popup {
+    fn picker(&mut self) -> &mut Option<Picker> {
+        &mut self.picker
+    }
+
+    fn search_field(&mut self) -> &mut TextEdit {
+        &mut self.query
+    }
+
+    fn close_picker(&mut self) {
+        self.picker = None;
+        self.query.focused = true;
+    }
+
+    /// A refusal stays on screen.
+    fn pick(&mut self, choice: Choice, tx: &mut Tx) {
+        let Some(id) = self.picker.as_ref().map(|p| p.id) else { return };
+        match picker::file(&self.db, &self.data_dir, id, &choice) {
+            Ok(()) => {
+                self.close_picker();
+                self.reload();
+                self.reveal(tx);
+                self.tell_main();
+            }
+            Err(e) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.error = Some(e);
+                }
+            }
+        }
+    }
 }
 
 fn default_data_dir() -> PathBuf {
@@ -1309,6 +1058,9 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
             appearance: Appearance::default(),
             dark: Cell::new(true),
             settings: None,
+            settings_view: None,
+            main: None,
+            main_view: None,
             picked: 0,
             preview: None,
             deleting: None,
@@ -1353,11 +1105,7 @@ fn main() {
         let setup: fn(&mut Popup, Waker) = |s, waker| {
             s.cache = Some(ImageCache::new(waker));
             s.refresh();
-            ortu_core::clipboard::start_listener(capture::Host {
-                db: s.db.clone(),
-                data_dir: s.data_dir.clone(),
-                paused: s.paused.clone(),
-            });
+            ortu_core::clipboard::start_listener(s.capture_host());
             s.tray = tray::start(s.me.clone(), s.paused.load(Ordering::Relaxed));
             listen(s.me.clone());
             prune_every(PRUNE_EVERY, Arc::downgrade(&s.db), s.me.clone());

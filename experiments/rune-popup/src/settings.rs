@@ -75,7 +75,7 @@ impl Settings {
         self.popup.update(|popup, _| popup.apply_settings());
     }
 
-    fn show(&mut self, help: bool) {
+    pub fn show(&mut self, help: bool) {
         if self.help != help {
             self.help = help;
             self.offset.set(0.0);
@@ -131,10 +131,13 @@ fn app(db: Arc<ClipboardDB>, popup: AppHandle<Popup>) -> App<Settings> {
         })
 }
 
-/// The window to hand to `rune::open_window`.
-pub fn window(db: Arc<ClipboardDB>, popup: AppHandle<Popup>) -> WindowSpec<Settings> {
+/// The window to hand to `rune::open_window`, and the way to its state.
+pub fn window(db: Arc<ClipboardDB>, popup: AppHandle<Popup>) -> (WindowSpec<Settings>, AppHandle<Settings>) {
     let options = WindowOptions { min_size: Some(MIN_SIZE), ..Default::default() };
-    WindowSpec::from_app(WINDOW, app(db, popup)).configured_options(options.macos(MacWindowOptions::default()))
+    let app = app(db, popup);
+    let view = app.handle();
+    let spec = WindowSpec::from_app(WINDOW, app).configured_options(options.macos(MacWindowOptions::default()));
+    (spec, view)
 }
 
 fn words(content: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {

@@ -1,4 +1,4 @@
-//! The tray icon: open the popup or the settings, pause capture, quit.
+//! The tray icon: open the popup, the main window or the settings, pause capture, quit.
 
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
@@ -7,6 +7,7 @@ use crate::Popup;
 fn menu(paused: bool) -> Vec<TrayItem> {
     vec![
         TrayItem::action("open", "Open clipboard"),
+        TrayItem::action("main", "Open Ortu"),
         TrayItem::action("settings", "Settings"),
         TrayItem::check("pause", "Pause capture", paused),
         TrayItem::Separator,
@@ -29,6 +30,7 @@ pub fn start(me: AppHandle<Popup>, paused: bool) -> Option<Tray> {
         TrayEvent::Activate { .. } => me.update(|s, tx| s.open(tx)),
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => me.update(|s, tx| s.open(tx)),
+            "main" => me.update(|s, _| s.open_main()),
             "settings" => me.update(|s, _| s.open_settings()),
             "pause" => me.update(|s, _| s.toggle_pause()),
             "quit" => me.quit(),
@@ -50,7 +52,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_menu_offers_open_settings_pause_and_quit_and_marks_a_paused_capture() {
+    fn the_menu_offers_open_main_settings_pause_and_quit_and_marks_a_paused_capture() {
         for paused in [false, true] {
             let ids: Vec<_> = menu(paused)
                 .iter()
@@ -60,7 +62,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            let expected = [("open", false), ("settings", false), ("pause", paused), ("quit", false)];
+            let expected = [("open", false), ("main", false), ("settings", false), ("pause", paused), ("quit", false)];
             assert_eq!(ids, expected.map(|(id, on)| (id.to_owned(), on)));
         }
     }

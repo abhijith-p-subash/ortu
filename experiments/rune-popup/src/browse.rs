@@ -64,6 +64,8 @@ pub enum Action {
     Pin,
     /// Add the selected entry to the paste stack.
     Stack,
+    /// Open the group picker for the selected entry.
+    File,
     ResetSize,
     /// Open the settings window.
     Settings,
@@ -86,15 +88,7 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
         return Some(zoom);
     }
     let mods = ev.mods;
-    // The character of a Ctrl or Cmd chord. macOS reports Control chords as text, and Alt with
-    // Ctrl is AltGr. Shift is not part of any of these shortcuts; Caps Lock does not matter.
-    let chord = match &ev.key {
-        Key::Command(c) => Some(*c),
-        Key::Text(t) if mods.ctrl && t.chars().count() == 1 => t.chars().next(),
-        _ => None,
-    }
-    .filter(|_| !mods.shift && !mods.alt)
-    .map(|c| c.to_ascii_lowercase());
+    let chord = chord_of(ev);
     let to = match ev.key {
         Key::Up => Some(Move::Up),
         Key::Down => Some(Move::Down),
@@ -163,6 +157,31 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
                 },
             }
         }
+    }
+}
+
+/// The character of a Ctrl or Cmd chord. macOS reports Control chords as text, and Alt with
+/// Ctrl is AltGr. Shift is not part of any of these shortcuts; Caps Lock does not matter.
+fn chord_of(ev: &KeyEvent) -> Option<char> {
+    match &ev.key {
+        Key::Command(c) => Some(*c),
+        Key::Text(t) if ev.mods.ctrl && t.chars().count() == 1 => t.chars().next(),
+        _ => None,
+    }
+    .filter(|_| !ev.mods.shift && !ev.mods.alt)
+    .map(|c| c.to_ascii_lowercase())
+}
+
+/// What a key does in the main window, as in `src/routes/+page.svelte`: Ctrl or Cmd+C adds to
+/// a group, Esc closes the window also while a group is shown, and the popup's filter and
+/// size keys are not there.
+pub fn main_action(ev: &KeyEvent, cx: Context) -> Option<Action> {
+    if cx.mode == Mode::List && chord_of(ev) == Some('c') {
+        return Some(Action::File);
+    }
+    match action(ev, Context { in_group: false, ..cx }) {
+        Some(Action::Filter(_) | Action::ResetSize) => None,
+        other => other,
     }
 }
 
@@ -312,6 +331,7 @@ pub enum Request {
     PasteNext,
     CopyStack,
     Settings,
+    Main,
 }
 
 impl Request {
@@ -321,11 +341,12 @@ impl Request {
             Request::PasteNext => "paste-next",
             Request::CopyStack => "copy-stack",
             Request::Settings => "settings",
+            Request::Main => "main",
         }
     }
 
     pub fn parse(message: &str) -> Option<Request> {
-        let all = [Request::Show, Request::PasteNext, Request::CopyStack, Request::Settings];
+        let all = [Request::Show, Request::PasteNext, Request::CopyStack, Request::Settings, Request::Main];
         all.into_iter().find(|r| r.message() == message)
     }
 
@@ -413,6 +434,19 @@ mod tests {
         let control = Mods { ctrl: true, ..Mods::default() };
         assert_eq!(press(Key::Text("j".into()), control, LIST), Some(Action::Select(Move::Down)));
         assert_eq!(press(Key::Command('j'), command(), LIST), None);
+    }
+
+    #[test]
+    fn the_main_window_files_with_command_c_and_escape_closes_it_from_a_group() {
+        let inside = Context { in_group: true, ..LIST };
+        assert_eq!(main_action(&KeyEvent { key: Key::Command('c'), mods: ctrl() }, inside), Some(Action::File));
+        let selected = Context { selection: true, ..LIST };
+        assert_eq!(main_action(&KeyEvent { key: Key::Command('c'), mods: command() }, selected), Some(Action::File));
+        assert_eq!(main_action(&KeyEvent { key: Key::Escape, mods: none() }, inside), Some(Action::Close));
+        assert_eq!(main_action(&KeyEvent { key: Key::Backspace, mods: none() }, inside), None);
+        for c in ['t', 'i', 'f', '0'] {
+            assert_eq!(main_action(&KeyEvent { key: Key::Command(c), mods: ctrl() }, LIST), None);
+        }
     }
 
     #[test]
@@ -518,6 +552,7 @@ mod tests {
         assert_eq!(Request::from_flag("--paste-next"), Some(Request::PasteNext));
         assert_eq!(Request::from_flag("--copy-stack"), Some(Request::CopyStack));
         assert_eq!(Request::from_flag("--show"), Some(Request::Show));
+        assert_eq!(Request::from_flag("--main"), Some(Request::Main));
         assert_eq!(Request::from_flag("paste-next"), None);
     }
 
