@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.2.4] - 2026-12-07
 
+### Security
+- The clear text of masked, deleted and edited entries no longer stays inside the
+  database file, in the search index or the write-ahead log. An existing database
+  is cleaned once on first start. Very short word fragments can remain in the
+  search index.
+
 ### Changed
 - The quick popup can be resized and reopens at that size; `Ctrl+0` (`⌘0`)
   restores the default. Tiling Wayland
@@ -21,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The popup no longer reopens with the previous full preview still showing.
+- Letter shortcuts (`Ctrl+C`, `Ctrl+L`, `Ctrl+P` and the rest) work with Caps Lock on.
 - macOS: pasting from the popup no longer waits a fixed 650 ms; it pastes as
   soon as the previous app is back in front.
 - macOS: the app is signed ad hoc, so a download should no longer be reported

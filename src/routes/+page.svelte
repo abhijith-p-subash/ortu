@@ -7,7 +7,7 @@
   import { platform } from "@tauri-apps/plugin-os";
   import { getVersion } from "@tauri-apps/api/app";
   import { buildSearchQuery, clipPreview } from "$lib/filters";
-  import { getKeyLabels, getShortcutSections, getNamedShortcuts, prettyAccelerator } from "$lib/shortcuts";
+  import { getKeyLabels, getShortcutSections, getNamedShortcuts, isLetter, prettyAccelerator } from "$lib/shortcuts";
   import { getAvailableUpdate, downloadUpdate, dismissUpdate, isUpdateDismissed } from "$lib/updater";
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/toast";
@@ -704,19 +704,19 @@
       scrollIntoView();
       return;
     }
-    if (e.key === "l" && (e.metaKey || e.ctrlKey) && !inDialog) {
+    if (isLetter(e, "l") && (e.metaKey || e.ctrlKey) && !inDialog) {
       e.preventDefault();
       openPreview(displayHistory[selectedIndex]);
       return;
     }
 
     if (e.key === "Escape") invoke("close_window");
-    else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
+    else if (e.key === "ArrowDown" || (e.ctrlKey && isLetter(e, "j"))) {
       e.preventDefault();
       if (dropRepeat(e)) return;
       selectedIndex = (selectedIndex + 1) % (displayHistory.length || 1);
       scrollIntoView();
-    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && isLetter(e, "k"))) {
       e.preventDefault();
       if (dropRepeat(e)) return;
       selectedIndex = (selectedIndex - 1 + (displayHistory.length || 1)) % (displayHistory.length || 1);
@@ -727,17 +727,17 @@
     } else if (e.key === "Delete" || (e.metaKey && e.key === "Backspace")) {
       const item = displayHistory[selectedIndex];
       if (item) { e.preventDefault(); deleteItem(item); }
-    } else if (e.key === "p" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "p") && (e.metaKey || e.ctrlKey)) {
       const item = displayHistory[selectedIndex];
       if (item) togglePermanent(item);
-    } else if (e.key === "c" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "c") && (e.metaKey || e.ctrlKey)) {
       const item = displayHistory[selectedIndex];
       if (item) { e.preventDefault(); categorizingItemId = item.id; isCategorizing = true; }
-    } else if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "s") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const item = displayHistory[selectedIndex];
       if (item) addToStack(item);
-    } else if (e.key === "g" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "g") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       isViewingGroups = !isViewingGroups;
       if (isViewingGroups) loadGroups();

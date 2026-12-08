@@ -6,7 +6,7 @@
   import { buildSearchQuery, clipPreview } from "$lib/filters";
   import { applyTheme, getStoredTheme } from "$lib/theme";
   import { platform } from "@tauri-apps/plugin-os";
-  import { getNamedShortcuts, prettyAccelerator } from "$lib/shortcuts";
+  import { getNamedShortcuts, isLetter, prettyAccelerator } from "$lib/shortcuts";
   import { showToast } from "$lib/toast";
   import { getAvailableUpdate, downloadUpdate, dismissUpdate, isUpdateDismissed } from "$lib/updater";
   import Toaster from "$lib/Toaster.svelte";
@@ -211,7 +211,7 @@
 
     const catsShown = currentCategory ? 0 : filteredCategories.length;
     // Copy without pasting. Text selected in an input keeps the native copy.
-    if (e.key === "c" && (e.metaKey || e.ctrlKey) && showGroupSelector === null) {
+    if (isLetter(e, "c") && (e.metaKey || e.ctrlKey) && showGroupSelector === null) {
       const input = e.target instanceof HTMLInputElement ? e.target : null;
       if (input && input.selectionStart !== input.selectionEnd) return;
       e.preventDefault();
@@ -229,7 +229,7 @@
       scrollIntoView();
       return;
     }
-    if (e.key === "l" && (e.metaKey || e.ctrlKey)) {
+    if (isLetter(e, "l") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       openPreview(history[selectedIndex - catsShown]);
       return;
@@ -239,13 +239,13 @@
       if (showGroupSelector !== null) { showGroupSelector = null; }
       else if (currentCategory) { currentCategory = null; }
       else { hoverPreview = null; invoke("close_window", { label: "popup" }); }
-    } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
+    } else if (e.key === "ArrowDown" || (e.ctrlKey && isLetter(e, "j"))) {
       e.preventDefault();
       if (dropRepeat(e)) return;
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex + 1) % (total || 1);
       scrollIntoView();
-    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && isLetter(e, "k"))) {
       e.preventDefault();
       if (dropRepeat(e)) return;
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
@@ -266,12 +266,12 @@
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];
       if (item) { e.preventDefault(); deleteItem(item); }
-    } else if (e.key === "p" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "p") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];
       if (item) togglePermanent(item);
-    } else if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "s") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isLetter } from "$lib/shortcuts";
   import { invoke } from "@tauri-apps/api/core";
   import { modalKeys } from "$lib/modalKeys";
   import type { ClipboardItem } from "$lib/types";
@@ -41,15 +42,15 @@
     const mod = e.ctrlKey || e.metaKey;
     const line = 40;
     const page = body.clientHeight * 0.9;
-    if (e.key === "Escape" || (mod && e.key === "l")) onClose();
+    if (e.key === "Escape" || (mod && isLetter(e, "l"))) onClose();
     else if (e.key === "Enter") onUse();
     else if (e.key === "+" || e.key === "=") zoomBy(1.25);
     else if (e.key === "-") zoomBy(0.8);
     else if (e.key === "0") zoom = null;
     else if (e.key === "ArrowLeft") body.scrollBy(-line, 0);
     else if (e.key === "ArrowRight") body.scrollBy(line, 0);
-    else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) body.scrollBy(0, line);
-    else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) body.scrollBy(0, -line);
+    else if (e.key === "ArrowDown" || (e.ctrlKey && isLetter(e, "j"))) body.scrollBy(0, line);
+    else if (e.key === "ArrowUp" || (e.ctrlKey && isLetter(e, "k"))) body.scrollBy(0, -line);
     else if (e.key === "PageDown") body.scrollBy(0, page);
     else if (e.key === "PageUp") body.scrollBy(0, -page);
     else if (e.key === "Home") body.scrollTo(0, 0);
