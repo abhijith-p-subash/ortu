@@ -701,7 +701,8 @@ pub(crate) fn reset_popup_size(app: &tauri::AppHandle) -> Result<(), String> {
     }
 
     window.set_size(size).map_err(fail)?;
-    center_popup(app, &window);
+    let scale = window.scale_factor().map_err(fail)?;
+    center_popup_sized(app, &window, size.to_physical(scale));
     Ok(())
 }
 
@@ -852,10 +853,22 @@ fn popup_monitor(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Optio
 /// then only ever re-centered on itself, so on a multi-monitor desk it stayed on
 /// the primary screen no matter which one the hotkey was pressed from (#21).
 fn center_popup(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    if let Ok(size) = window.outer_size() {
+        center_popup_sized(app, window, size);
+    }
+}
+
+/// Centers the popup as if it measured `size`, in physical pixels of the screen
+/// it is on. Needed right after a resize, which macOS applies later.
+fn center_popup_sized(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    size: tauri::PhysicalSize<u32>,
+) {
     let Some(monitor) = popup_monitor(app, window) else {
         return;
     };
-    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else {
+    let Ok(scale) = window.scale_factor() else {
         return;
     };
 
