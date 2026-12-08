@@ -4,12 +4,15 @@
 //! `ortu-rune-popup --show` asks the running instance to show it again. On macOS Cmd+Ctrl+V does
 //! the same.
 
+mod browse;
 mod capture;
 mod entry;
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,41 +20,72 @@ use ortu_core::db::ClipboardDB;
 use ortu_core::{crypto, paste};
 use rune::tok::{self, type_};
 use rune::{
-    App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Image, ImageCache, Key, KeyEvent, ScrollSpec,
+    App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Image, ImageCache, KeyEvent, ScrollSpec,
     SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
 };
 
-use entry::Entry;
+use browse::{Action, Context, Listing, Mode, Move};
+use entry::Preview;
 
 const ROW: f32 = 36.0;
+const SIZE: (f32, f32) = (550.0, 450.0);
+const HEADER: f32 = 48.0;
+const LIST_PADDING: f32 = 6.0;
+/// How far an arrow key scrolls the preview.
+const LINE: f32 = 40.0;
 
 struct Popup {
     data_dir: PathBuf,
     db: Arc<ClipboardDB>,
-    entries: Vec<Entry>,
+    list: Listing,
+    /// Thumbnails, one for each of `list.entries`.
     thumbs: Vec<Option<Image>>,
     cache: Option<ImageCache>,
     query: TextEdit,
+    /// The open group.
+    group: Option<String>,
+    /// Row of the selection, group rows first.
     picked: usize,
+    preview: Option<Shown>,
+    /// Entry waiting for the deletion to be confirmed, and the question.
+    deleting: Option<(i64, &'static str)>,
     me: AppHandle<Popup>,
 }
 
+/// The open full preview.
+struct Shown {
+    id: i64,
+    title: String,
+    content: Preview,
+    image: Option<Image>,
+    /// How far down it is scrolled.
+    offset: Rc<Cell<f32>>,
+}
+
 impl Popup {
-    /// Resets the search, as each opening of the popup does.
+    /// Resets the popup, as each opening of it does.
     fn refresh(&mut self) {
         self.query.clear();
         self.query.focused = true;
+        self.group = None;
+        self.preview = None;
+        self.deleting = None;
         self.search();
     }
 
     fn search(&mut self) {
-        let query = Some(self.query.text.clone()).filter(|q| !q.is_empty());
-        let items = self.db.get_history(query).unwrap_or_else(|e| {
+        self.picked = 0;
+        self.reload();
+    }
+
+    /// Reads the list again, keeping the selected row.
+    fn reload(&mut self) {
+        self.list = Listing::load(&self.db, self.group.as_deref(), &self.query.text).unwrap_or_else(|e| {
             eprintln!("cannot read the history: {e}");
-            Vec::new()
+            Listing::default()
         });
-        self.entries = items.into_iter().map(Entry::from).collect();
         self.thumbs = self
+            .list
             .entries
             .iter()
             .map(|e| {
@@ -60,26 +94,131 @@ impl Popup {
                 Some(self.cache.as_ref()?.load(thumb))
             })
             .collect();
-        self.picked = 0;
+        self.picked = self.picked.min(self.list.len().saturating_sub(1));
     }
 
-    fn step(&mut self, down: bool, tx: &mut Tx) {
-        let last = self.entries.len().saturating_sub(1);
-        self.picked = if down { (self.picked + 1).min(last) } else { self.picked.saturating_sub(1) };
-        if let Some(entry) = self.entries.get(self.picked) {
-            tx.scroll_into_view(row_key(entry.id));
+    fn reveal(&self, tx: &mut Tx) {
+        if self.picked < self.list.len() {
+            tx.scroll_into_view(self.row_key(self.picked));
         }
     }
 
-    fn paste(&mut self, tx: &mut Tx) {
-        let Some(entry) = self.entries.get(self.picked) else { return };
+    fn row_key(&self, n: usize) -> String {
+        match self.list.offered.get(n) {
+            Some(group) => format!("group-{group}"),
+            None => format!("row-{}", self.list.entries[n - self.list.offered.len()].id),
+        }
+    }
+
+    fn selected(&self) -> Option<i64> {
+        self.list.entry(self.picked).map(|e| e.id)
+    }
+
+    fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let (from, to) = self.query.range();
+        let cx = Context {
+            mode: if self.deleting.is_some() {
+                Mode::Confirm
+            } else if self.preview.is_some() {
+                Mode::Preview
+            } else {
+                Mode::List
+            },
+            in_group: self.group.is_some(),
+            query_empty: self.query.text.is_empty(),
+            selection: from != to,
+            repeat: tx.key_repeat(),
+        };
+        let Some(action) = browse::action(ev, cx) else { return false };
+        match action {
+            Action::Select(to) => {
+                let page = browse::page_size(SIZE.1 - HEADER - 1.0 - 2.0 * LIST_PADDING, ROW);
+                self.picked = browse::moved(self.picked, self.list.len(), page, to);
+                self.reveal(tx);
+            }
+            Action::Activate => match self.preview.take() {
+                Some(shown) => self.use_entry(shown.id, tx),
+                None => self.activate(tx),
+            },
+            Action::UseNth(n) => {
+                if let Some(id) = self.list.entries.get(n).map(|e| e.id) {
+                    self.picked = self.list.offered.len() + n;
+                    self.use_entry(id, tx);
+                }
+            }
+            Action::Copy => {
+                if let Some(id) = self.selected()
+                    && self.copy(id)
+                {
+                    dismiss(tx);
+                }
+            }
+            Action::Preview => self.open_preview(),
+            Action::ClosePreview => self.preview = None,
+            Action::Scroll(to) => self.scroll_preview(to, tx),
+            Action::Delete => self.delete(tx),
+            Action::Confirm => {
+                if let Some((id, _)) = self.deleting.take() {
+                    self.remove(id, tx);
+                }
+            }
+            Action::Cancel => self.deleting = None,
+            Action::Pin => {
+                if let Some(id) = self.selected() {
+                    if let Err(e) = self.db.toggle_permanent(id) {
+                        eprintln!("cannot pin the entry: {e}");
+                    }
+                    self.reload();
+                    self.reveal(tx);
+                }
+            }
+            Action::LeaveGroup => self.leave_group(tx),
+            Action::Close => tx.close_window(),
+            Action::Ignore => {}
+        }
+        true
+    }
+
+    fn activate(&mut self, tx: &mut Tx) {
+        match self.list.offered.get(self.picked) {
+            Some(group) => {
+                self.group = Some(group.clone());
+                self.query.clear();
+                self.search();
+                tx.scroll_to_y("list", 0.0);
+            }
+            None => {
+                if let Some(id) = self.selected() {
+                    self.use_entry(id, tx);
+                }
+            }
+        }
+    }
+
+    fn leave_group(&mut self, tx: &mut Tx) {
+        self.group = None;
+        self.search();
+        tx.scroll_to_y("list", 0.0);
+    }
+
+    fn copy(&self, id: i64) -> bool {
         let key = || crypto::get_or_create_key(&self.data_dir);
-        if let Err(e) = paste::copy_item(&self.db, entry.id, key) {
-            return eprintln!("cannot copy the entry: {e}");
+        paste::copy_item(&self.db, id, key).inspect_err(|e| eprintln!("cannot copy the entry: {e}")).is_ok()
+    }
+
+    /// Copies the entry, closes the popup and, unless turned off, pastes it.
+    fn use_entry(&mut self, id: i64, tx: &mut Tx) {
+        if !self.copy(id) {
+            return;
         }
-        tx.close_window();
-        #[cfg(target_os = "macos")]
-        paste::hide_application();
+        dismiss(tx);
+        let setting = self.db.get_setting("paste_on_select").unwrap_or_else(|e| {
+            eprintln!("cannot read the settings: {e}");
+            None
+        });
+        if !browse::paste_on_select(setting.as_deref()) {
+            return;
+        }
         #[cfg(target_os = "macos")]
         if !paste::accessibility_trusted() {
             return eprintln!(
@@ -96,6 +235,50 @@ impl Popup {
         });
     }
 
+    fn delete(&mut self, tx: &mut Tx) {
+        let Some(entry) = self.list.entry(self.picked) else { return };
+        match browse::delete_question(entry, &self.list.groups) {
+            Some(question) => self.deleting = Some((entry.id, question)),
+            None => self.remove(entry.id, tx),
+        }
+    }
+
+    fn remove(&mut self, id: i64, tx: &mut Tx) {
+        if let Err(e) = self.db.delete_item(id) {
+            eprintln!("cannot delete the entry: {e}");
+        }
+        self.reload();
+        self.reveal(tx);
+    }
+
+    fn open_preview(&mut self) {
+        let Some(entry) = self.list.entry(self.picked) else { return };
+        let image = (entry.preview == Preview::Image)
+            .then(|| self.db.get_item_image(entry.id).ok())
+            .flatten()
+            .and_then(|png| Some(self.cache.as_ref()?.load(png)));
+        self.preview = Some(Shown {
+            id: entry.id,
+            title: entry.description.clone().unwrap_or_else(|| "Preview".to_owned()),
+            content: entry.preview.clone(),
+            image,
+            offset: Rc::default(),
+        });
+    }
+
+    fn scroll_preview(&self, to: Move, tx: &mut Tx) {
+        let Some(shown) = &self.preview else { return };
+        let y = shown.offset.get();
+        match to {
+            Move::Up => tx.scroll_to_y(PREVIEW_BODY, (y - LINE).max(0.0)),
+            Move::Down => tx.scroll_to_y(PREVIEW_BODY, y + LINE),
+            Move::PageUp => tx.scroll_page(PREVIEW_BODY, -1),
+            Move::PageDown => tx.scroll_page(PREVIEW_BODY, 1),
+            Move::Home => tx.scroll_to_y(PREVIEW_BODY, 0.0),
+            Move::End => tx.scroll_to_bottom_instant(PREVIEW_BODY),
+        }
+    }
+
     fn open(&mut self) {
         self.refresh();
         // `open` also activates the app, which stays hidden after a paste on macOS.
@@ -103,17 +286,22 @@ impl Popup {
     }
 }
 
-fn row_key(id: i64) -> String {
-    format!("row-{id}")
+const PREVIEW_BODY: &str = "preview-body";
+
+/// Closes the popup and gives the focus back to the application underneath.
+fn dismiss(tx: &mut Tx) {
+    tx.close_window();
+    #[cfg(target_os = "macos")]
+    paste::hide_application();
 }
 
-fn entry_row(s: &Popup, n: usize) -> El {
+fn list_row(s: &Popup, n: usize) -> El {
     let t = tok::theme(true);
-    let entry = &s.entries[n];
     let on = n == s.picked;
     let ink = if on { Color::WHITE } else { t.text };
+    let faint = if on { Color::WHITE } else { t.text_secondary };
     let mut line = row()
-        .key(row_key(entry.id))
+        .key(s.row_key(n))
         .w_full()
         .h(ROW)
         .px(12.0)
@@ -121,50 +309,136 @@ fn entry_row(s: &Popup, n: usize) -> El {
         .radius(8.0)
         .center_y()
         .fill(if on { tok::accent(0, true).alpha(0.85) } else { Color::TRANSPARENT });
-    if let Some(Some(img)) = s.thumbs.get(n) {
-        line = line.child(el().size(48.0, 30.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
+    let (label, tag) = match s.list.offered.get(n) {
+        Some(group) => (group.clone(), Some("Group")),
+        None => {
+            let index = n - s.list.offered.len();
+            let entry = &s.list.entries[index];
+            if let Some(Some(img)) = s.thumbs.get(index) {
+                line = line.child(el().size(48.0, 30.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
+            }
+            line = line.on_secondary_press(move |s: &mut Popup, _, _| {
+                s.picked = n;
+                s.open_preview();
+            });
+            (entry.label.clone(), entry.pinned.then_some("Pinned"))
+        }
+    };
+    line = line.child(text(label).font(type_::BODY).color(ink).grow(1.0));
+    if let Some(tag) = tag {
+        line = line.child(text(tag).font(type_::BODY).color(faint));
     }
-    line.child(text(entry.label.clone()).font(type_::BODY).color(ink))
-        .on_press_tx(move |s: &mut Popup, tx| {
-            s.picked = n;
-            s.paste(tx);
-        })
+    line.on_press_tx(move |s: &mut Popup, tx| {
+        s.picked = n;
+        s.activate(tx);
+    })
+}
+
+fn preview_view(shown: &Shown) -> El {
+    let t = tok::theme(true);
+    let content = match &shown.content {
+        Preview::Sealed => text("Encrypted entry: its content is not shown in the preview.")
+            .font(type_::BODY)
+            .color(t.text_secondary)
+            .wrap(),
+        Preview::Text(content) => text(content.clone()).font(type_::BODY.mono()).color(t.text).wrap(),
+        Preview::Image => match &shown.image {
+            Some(img) => el().w_full().h(SIZE.1 - 100.0).pixels_fit(img.pixels(), SurfaceFit::Fit),
+            None => text("This image could not be loaded.").font(type_::BODY).color(t.text_secondary),
+        },
+    };
+    let offset = shown.offset.clone();
+    col()
+        .key("preview")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.card)
+        .modal(false, |s: &mut Popup| s.preview = None)
+        .on_secondary_press(|s: &mut Popup, _, _| s.preview = None)
+        .child(row().h(36.0).px(16.0).center_y().child(text(shown.title.clone()).font(type_::BODY).color(t.text)))
+        .child(el().h(1.0).w_full().fill(t.separator))
+        .child(
+            col()
+                .key(PREVIEW_BODY)
+                .grow(1.0)
+                .w_full()
+                .padding(12.0)
+                .scroll(ScrollSpec::default())
+                .on_scroll_offset(move |at| offset.set(at.offset[1]))
+                .child(content),
+        )
+        .child(el().h(1.0).w_full().fill(t.separator))
+        .child(row().h(30.0).px(16.0).center_y().child(
+            text("Enter: use \u{b7} Esc: back").font(type_::BODY).color(t.text_secondary),
+        ))
+}
+
+fn confirm_view(question: &'static str) -> El {
+    let t = tok::theme(true);
+    col()
+        .key("confirm")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.card.alpha(0.9))
+        .modal(false, |s: &mut Popup| s.deleting = None)
+        // A click cancels; only Enter deletes.
+        .on_press_tx(|s: &mut Popup, _| s.deleting = None)
+        .padding(80.0)
+        .gap(16.0)
+        .child(text(question).font(type_::BODY).color(t.text))
+        .child(text("Enter: delete \u{b7} Esc: cancel").font(type_::BODY).color(t.text_secondary))
 }
 
 fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
     let t = tok::theme(true);
+    let placeholder = match &s.group {
+        Some(group) => format!("Search in {group}\u{2026}"),
+        None => "Search history, groups\u{2026}".to_owned(),
+    };
     let field = text_input(&s.query, type_::BODY.lh(26.0))
         .key("query")
         .label("Search clipboard")
         .single_line()
         .grow(1.0)
         .color(t.text)
-        .placeholder("Search clipboard", t.text_secondary)
+        .placeholder(placeholder, t.text_secondary)
         .on_edit(|s: &mut Popup| &mut s.query)
-        .on_input_key(|s: &mut Popup, ev: &KeyEvent, tx: &mut Tx| {
-            match ev.key {
-                Key::Down => s.step(true, tx),
-                Key::Up => s.step(false, tx),
-                Key::Escape => tx.close_window(),
-                _ => return false,
-            }
-            true
-        })
-        .on_input_change(|s: &mut Popup, _| s.search())
-        .on_submit(Popup::paste);
+        .on_input_change(|s: &mut Popup, _| s.search());
+    let mut header = row().h(HEADER).px(16.0).gap(10.0).center_y();
+    if let Some(group) = &s.group {
+        header = header.child(
+            text(format!("\u{2039} {group}"))
+                .key("breadcrumb")
+                .font(type_::BODY)
+                .color(tok::accent(0, true))
+                .on_press_tx(Popup::leave_group),
+        );
+    }
     let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-        s.entries.len(),
+        s.list.len(),
         ROW,
-        |s: &Popup, n| row_key(s.entries[n].id).into(),
-        entry_row,
+        |s: &Popup, n| s.row_key(n).into(),
+        list_row,
     );
-    col()
+    let mut list = col().key("list").grow(1.0).w_full().padding(LIST_PADDING).scroll(ScrollSpec::default());
+    list = if s.list.len() == 0 {
+        let empty = if s.query.text.is_empty() { "Nothing here yet" } else { "No results" };
+        list.child(text(empty).font(type_::BODY).color(t.text_secondary))
+    } else {
+        list.child(rows)
+    };
+    let mut root = col()
         .w_full()
         .h_full()
         .fill(t.card)
-        .child(row().h(48.0).px(16.0).center_y().child(field))
+        .child(header.child(field))
         .child(el().h(1.0).w_full().fill(t.separator))
-        .child(col().key("list").grow(1.0).w_full().padding(6.0).scroll(ScrollSpec::default()).child(rows))
+        .child(list);
+    if let Some(shown) = &s.preview {
+        root = root.child(preview_view(shown));
+    }
+    if let Some((_, question)) = s.deleting {
+        root = root.child(confirm_view(question));
+    }
+    root
 }
 
 fn default_data_dir() -> PathBuf {
@@ -205,6 +479,32 @@ fn listen(me: AppHandle<Popup>) {
     });
 }
 
+fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popup, Waker)>) -> App<Popup> {
+    let spec = AppSpec::<Popup> { setup, ..AppSpec::new("Ortu Rune popup", SIZE, || unreachable!(), view) };
+    let app = App::new(spec).app_id("ortu-rune-popup").keep_running();
+    let me = app.handle();
+    // Ahead of the search field, which keeps the keys this leaves.
+    app.on_key_capture(Popup::key)
+        .init(move || Popup {
+            data_dir,
+            db,
+            list: Listing::default(),
+            thumbs: Vec::new(),
+            cache: None,
+            query: TextEdit::new(""),
+            group: None,
+            picked: 0,
+            preview: None,
+            deleting: None,
+            me,
+        })
+        .on_focus(|_, focused, tx| {
+            if !focused {
+                tx.close_window();
+            }
+        })
+}
+
 fn main() {
     let arg = std::env::args().nth(1);
     if arg.as_deref() == Some("--show") {
@@ -230,36 +530,16 @@ fn main() {
     };
 
     rune::run_windows(move |_| {
-        let spec = AppSpec::<Popup> {
-            setup: Some(|s: &mut Popup, waker: Waker| {
-                s.cache = Some(ImageCache::new(waker));
-                s.refresh();
-                ortu_core::clipboard::start_listener(capture::Host {
-                    db: s.db.clone(),
-                    data_dir: s.data_dir.clone(),
-                });
-                listen(s.me.clone());
-            }),
-            ..AppSpec::new("Ortu Rune popup", (550.0, 450.0), || unreachable!(), view)
-        };
-        let app = App::new(spec).app_id("ortu-rune-popup").keep_running();
-        let me = app.handle();
-        let app = app
-            .init(move || Popup {
-                data_dir,
-                db,
-                entries: Vec::new(),
-                thumbs: Vec::new(),
-                cache: None,
-                query: TextEdit::new(""),
-                picked: 0,
-                me,
-            })
-            .on_focus(|_, focused, tx| {
-                if !focused {
-                    tx.close_window();
-                }
+        let setup: fn(&mut Popup, Waker) = |s, waker| {
+            s.cache = Some(ImageCache::new(waker));
+            s.refresh();
+            ortu_core::clipboard::start_listener(capture::Host {
+                db: s.db.clone(),
+                data_dir: s.data_dir.clone(),
             });
+            listen(s.me.clone());
+        };
+        let app = popup_app(data_dir, db, Some(setup));
         // On Linux the compositor binds the key and runs `--show`.
         #[cfg(target_os = "macos")]
         let app = app.global_shortcut("cmd+ctrl+v", |s, _| s.open());
@@ -267,11 +547,92 @@ fn main() {
             borderless: true,
             resizable: false,
             // A fixed size makes niri float the window without a window rule.
-            min_size: Some((550.0, 450.0)),
-            max_size: Some((550.0, 450.0)),
+            min_size: Some(SIZE),
+            max_size: Some(SIZE),
             ..Default::default()
         };
         let windows: Vec<rune::AnyWindowSpec> = vec![WindowSpec::from_app("popup", app).options(options).into()];
         windows
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Key, Mods, Runtime};
+
+    // Nothing here may press a key that copies or pastes: that would touch the real clipboard.
+    fn press(rt: &mut Runtime<Popup>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn plain(rt: &mut Runtime<Popup>, key: Key) {
+        press(rt, key, Mods::default());
+    }
+
+    fn ctrl(rt: &mut Runtime<Popup>, c: char) {
+        press(rt, Key::Command(c), Mods { cmd: true, ctrl: true, ..Mods::default() });
+    }
+
+    fn typed(rt: &mut Runtime<Popup>, text: &str) {
+        for c in text.chars() {
+            plain(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    #[test]
+    fn keys_reach_the_popup_ahead_of_the_search_field() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-ui-{}", std::process::id()));
+        let db = Arc::new(ClipboardDB::open(Some(&dir)).unwrap());
+        let alpha = db.insert_item("alpha".into(), None).unwrap();
+        db.insert_item("beta".into(), None).unwrap();
+        db.create_group("Work".into()).unwrap();
+        db.add_to_group(alpha, "Work".into()).unwrap();
+        let mut rt = popup_app(dir.clone(), db.clone(), None).headless_runtime(SIZE, Env::new(true, 1.0));
+        rt.state.refresh();
+        rt.frame(0.0);
+
+        typed(&mut rt, "wor");
+        assert_eq!((rt.state.query.text.as_str(), rt.state.list.offered.len()), ("wor", 1));
+        plain(&mut rt, Key::Enter);
+        assert_eq!((rt.state.group.as_deref(), rt.state.query.text.as_str()), (Some("Work"), ""));
+        assert_eq!(rt.state.selected(), Some(alpha));
+        plain(&mut rt, Key::Backspace);
+        assert_eq!((rt.state.group.as_deref(), rt.state.list.len()), (None, 2));
+
+        plain(&mut rt, Key::Down);
+        assert_eq!(rt.state.picked, 1);
+        ctrl(&mut rt, 'k');
+        assert_eq!(rt.state.picked, 0);
+
+        ctrl(&mut rt, 'l');
+        assert!(rt.state.preview.is_some() && rt.find("preview").is_some());
+        typed(&mut rt, "x");
+        assert_eq!(rt.state.query.text, "");
+        plain(&mut rt, Key::Escape);
+        assert!(rt.state.preview.is_none());
+        // The search field has the focus again.
+        typed(&mut rt, "alp");
+        assert_eq!((rt.state.query.text.as_str(), rt.state.selected()), ("alp", Some(alpha)));
+
+        ctrl(&mut rt, 'p');
+        assert!(rt.state.list.entry(0).unwrap().pinned);
+        plain(&mut rt, Key::Delete);
+        assert_eq!(rt.state.deleting, Some((alpha, "Delete this pinned entry?")));
+        assert!(rt.find("confirm").is_some());
+        plain(&mut rt, Key::Escape);
+        assert_eq!((rt.state.deleting, db.get_history(None).unwrap().len()), (None, 2));
+        plain(&mut rt, Key::Delete);
+        rt.click("confirm");
+        rt.frame(1.0 / 60.0);
+        assert_eq!((rt.state.deleting, db.get_history(None).unwrap().len()), (None, 2));
+        plain(&mut rt, Key::Delete);
+        plain(&mut rt, Key::Enter);
+        assert_eq!((rt.state.list.len(), db.get_history(None).unwrap().len()), (0, 1));
+
+        drop(rt);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

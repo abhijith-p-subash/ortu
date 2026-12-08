@@ -1,0 +1,396 @@
+//! The popup's decisions, apart from drawing: what a key does, where the selection goes and
+//! what the list holds. The rules are those of `src/routes/popup/+page.svelte`.
+
+use ortu_core::db::ClipboardDB;
+use rune::{Key, KeyEvent};
+
+use crate::entry::Entry;
+
+/// What is in front: the list, the full preview or the delete confirmation.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    List,
+    Preview,
+    Confirm,
+}
+
+#[derive(Clone, Copy)]
+pub struct Context {
+    pub mode: Mode,
+    pub in_group: bool,
+    pub query_empty: bool,
+    /// Text is selected in the search field.
+    pub selection: bool,
+    /// The key is being held down.
+    pub repeat: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Move {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Select(Move),
+    /// Open the selected group, or use the selected entry.
+    Activate,
+    /// Use the entry at this position, counted from zero and without the group rows.
+    UseNth(usize),
+    Copy,
+    Preview,
+    ClosePreview,
+    Scroll(Move),
+    Delete,
+    Confirm,
+    Cancel,
+    Pin,
+    LeaveGroup,
+    Close,
+    /// Taken, with nothing to do.
+    Ignore,
+}
+
+/// What a key does; `None` leaves it to the search field.
+pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
+    let mods = ev.mods;
+    // The character of a Ctrl or Cmd chord. macOS reports Control chords as text, and Alt with
+    // Ctrl is AltGr. Shift is not part of any of these shortcuts; Caps Lock does not matter.
+    let chord = match &ev.key {
+        Key::Command(c) => Some(*c),
+        Key::Text(t) if mods.ctrl && t.chars().count() == 1 => t.chars().next(),
+        _ => None,
+    }
+    .filter(|_| !mods.shift && !mods.alt)
+    .map(|c| c.to_ascii_lowercase());
+    let to = match ev.key {
+        Key::Up => Some(Move::Up),
+        Key::Down => Some(Move::Down),
+        Key::PageUp => Some(Move::PageUp),
+        Key::PageDown => Some(Move::PageDown),
+        Key::Home => Some(Move::Home),
+        Key::End => Some(Move::End),
+        _ => match chord {
+            Some('j') if mods.ctrl => Some(Move::Down),
+            Some('k') if mods.ctrl => Some(Move::Up),
+            _ => None,
+        },
+    };
+    match cx.mode {
+        Mode::Confirm => Some(match ev.key {
+            Key::Enter if !cx.repeat => Action::Confirm,
+            Key::Escape => Action::Cancel,
+            _ => Action::Ignore,
+        }),
+        Mode::Preview => Some(match (&ev.key, to) {
+            (Key::Escape, _) => Action::ClosePreview,
+            (Key::Enter, _) => Action::Activate,
+            (_, Some(to)) => Action::Scroll(to),
+            _ if chord == Some('l') => Action::ClosePreview,
+            _ => Action::Ignore,
+        }),
+        Mode::List => {
+            if let Some(to) = to {
+                return Some(Action::Select(to));
+            }
+            match ev.key {
+                Key::Enter => Some(Action::Activate),
+                Key::Escape if cx.in_group => Some(Action::LeaveGroup),
+                Key::Escape => Some(Action::Close),
+                Key::Backspace if cx.in_group && cx.query_empty => Some(Action::LeaveGroup),
+                Key::Backspace if mods.logo => Some(Action::Delete),
+                Key::Delete => Some(Action::Delete),
+                _ => match chord? {
+                    'c' if !cx.selection => Some(Action::Copy),
+                    'l' => Some(Action::Preview),
+                    'p' => Some(Action::Pin),
+                    c @ '1'..='9' => Some(Action::UseNth(c as usize - '1' as usize)),
+                    _ => None,
+                },
+            }
+        }
+    }
+}
+
+/// The selection after a move over `total` rows.
+pub fn moved(index: usize, total: usize, page: usize, to: Move) -> usize {
+    let last = total.saturating_sub(1);
+    match to {
+        Move::Up if index == 0 => last,
+        Move::Up => index - 1,
+        Move::Down if index >= last => 0,
+        Move::Down => index + 1,
+        Move::PageUp => index.saturating_sub(page),
+        Move::PageDown => (index + page).min(last),
+        Move::Home => 0,
+        Move::End => last,
+    }
+}
+
+/// How many rows a page jump covers, keeping one for context.
+pub fn page_size(viewport: f32, row: f32) -> usize {
+    ((viewport / row) as usize).saturating_sub(1).max(1)
+}
+
+/// Group rows offered for a search outside a group.
+pub fn matching_groups(groups: &[String], group: Option<&str>, query: &str) -> Vec<String> {
+    if group.is_some() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let query = query.to_lowercase();
+    groups.iter().filter(|g| g.to_lowercase().contains(&query)).cloned().collect()
+}
+
+/// The history search for the open group and the typed text.
+pub fn search_query(group: Option<&str>, query: &str) -> Option<String> {
+    let query = query.trim();
+    let search = match group {
+        Some(group) => format!("category:{group} {query}").trim().to_owned(),
+        None => query.to_owned(),
+    };
+    Some(search).filter(|s| !s.is_empty())
+}
+
+/// Pinned and grouped entries were kept on purpose, so deleting them asks first.
+pub fn delete_question(entry: &Entry, groups: &[String]) -> Option<&'static str> {
+    if entry.pinned {
+        Some("Delete this pinned entry?")
+    } else if entry.groups.iter().any(|g| groups.contains(g)) {
+        Some("Delete this grouped entry?")
+    } else {
+        None
+    }
+}
+
+/// `paste_on_select` setting: on unless explicitly turned off.
+pub fn paste_on_select(setting: Option<&str>) -> bool {
+    setting != Some("0")
+}
+
+#[derive(Default)]
+pub struct Listing {
+    /// The user's groups.
+    pub groups: Vec<String>,
+    /// The group rows shown above the entries.
+    pub offered: Vec<String>,
+    pub entries: Vec<Entry>,
+}
+
+impl Listing {
+    pub fn load(db: &ClipboardDB, group: Option<&str>, query: &str) -> Result<Listing, String> {
+        let items = db.get_history(search_query(group, query)).map_err(|e| e.to_string())?;
+        let groups = db.get_categories().map_err(|e| e.to_string())?;
+        let offered = matching_groups(&groups, group, query);
+        Ok(Listing { groups, offered, entries: items.into_iter().map(Entry::from).collect() })
+    }
+
+    pub fn len(&self) -> usize {
+        self.offered.len() + self.entries.len()
+    }
+
+    /// The entry on row `index`, if that row is not a group.
+    pub fn entry(&self, index: usize) -> Option<&Entry> {
+        self.entries.get(index.checked_sub(self.offered.len())?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::Mods;
+
+    const LIST: Context =
+        Context { mode: Mode::List, in_group: false, query_empty: true, selection: false, repeat: false };
+
+    fn none() -> Mods {
+        Mods::default()
+    }
+
+    /// Ctrl on Linux and Windows.
+    fn ctrl() -> Mods {
+        Mods { cmd: true, ctrl: true, ..Mods::default() }
+    }
+
+    /// Command on macOS.
+    fn command() -> Mods {
+        Mods { cmd: true, logo: true, ..Mods::default() }
+    }
+
+    fn press(key: Key, mods: Mods, cx: Context) -> Option<Action> {
+        action(&KeyEvent { key, mods }, cx)
+    }
+
+    fn chord(c: char, cx: Context) -> Option<Action> {
+        press(Key::Command(c), ctrl(), cx)
+    }
+
+    #[test]
+    fn arrows_pages_ends_and_ctrl_jk_move_the_selection() {
+        for (key, to) in [
+            (Key::Up, Move::Up),
+            (Key::Down, Move::Down),
+            (Key::PageUp, Move::PageUp),
+            (Key::PageDown, Move::PageDown),
+            (Key::Home, Move::Home),
+            (Key::End, Move::End),
+        ] {
+            assert_eq!(press(key, none(), LIST), Some(Action::Select(to)));
+        }
+        assert_eq!(chord('j', LIST), Some(Action::Select(Move::Down)));
+        assert_eq!(chord('k', LIST), Some(Action::Select(Move::Up)));
+        // macOS reports Control chords as text.
+        let control = Mods { ctrl: true, ..Mods::default() };
+        assert_eq!(press(Key::Text("j".into()), control, LIST), Some(Action::Select(Move::Down)));
+        assert_eq!(press(Key::Command('j'), command(), LIST), None);
+    }
+
+    #[test]
+    fn typing_stays_in_the_search_field() {
+        assert_eq!(press(Key::Text("c".into()), none(), LIST), None);
+        assert_eq!(press(Key::Text("1".into()), none(), LIST), None);
+        assert_eq!(press(Key::Left, none(), LIST), None);
+        assert_eq!(chord('a', LIST), None);
+        // AltGr.
+        let altgr = Mods { alt: true, ..ctrl() };
+        assert_eq!(press(Key::Text("c".into()), altgr, LIST), None);
+    }
+
+    #[test]
+    fn letter_shortcuts_ignore_caps_lock_but_not_shift() {
+        // Rune already lowercases command chords; macOS Control text keeps the capital.
+        let control = Mods { ctrl: true, ..Mods::default() };
+        assert_eq!(press(Key::Text("K".into()), control, LIST), Some(Action::Select(Move::Up)));
+        assert_eq!(press(Key::Command('C'), ctrl(), LIST), Some(Action::Copy));
+        let shift = Mods { shift: true, ..ctrl() };
+        assert_eq!(press(Key::Command('c'), shift, LIST), None);
+    }
+
+    #[test]
+    fn command_c_copies_unless_the_search_field_has_a_selection() {
+        assert_eq!(chord('c', LIST), Some(Action::Copy));
+        assert_eq!(press(Key::Command('c'), command(), LIST), Some(Action::Copy));
+        assert_eq!(chord('c', Context { selection: true, ..LIST }), None);
+    }
+
+    #[test]
+    fn enter_digits_preview_pin_and_delete() {
+        assert_eq!(press(Key::Enter, none(), LIST), Some(Action::Activate));
+        assert_eq!(chord('1', LIST), Some(Action::UseNth(0)));
+        assert_eq!(chord('9', LIST), Some(Action::UseNth(8)));
+        assert_eq!(chord('0', LIST), None);
+        assert_eq!(chord('l', LIST), Some(Action::Preview));
+        assert_eq!(chord('p', LIST), Some(Action::Pin));
+        assert_eq!(press(Key::Delete, none(), LIST), Some(Action::Delete));
+        assert_eq!(press(Key::Backspace, command(), LIST), Some(Action::Delete));
+        // Ctrl+Backspace deletes a word of the search.
+        assert_eq!(press(Key::Backspace, ctrl(), LIST), None);
+    }
+
+    #[test]
+    fn backspace_and_escape_leave_a_group_before_closing() {
+        let inside = Context { in_group: true, ..LIST };
+        assert_eq!(press(Key::Backspace, none(), inside), Some(Action::LeaveGroup));
+        assert_eq!(press(Key::Backspace, none(), Context { query_empty: false, ..inside }), None);
+        assert_eq!(press(Key::Backspace, none(), LIST), None);
+        assert_eq!(press(Key::Escape, none(), inside), Some(Action::LeaveGroup));
+        assert_eq!(press(Key::Escape, none(), LIST), Some(Action::Close));
+    }
+
+    #[test]
+    fn the_preview_scrolls_and_keeps_every_key() {
+        let cx = Context { mode: Mode::Preview, ..LIST };
+        assert_eq!(press(Key::Escape, none(), cx), Some(Action::ClosePreview));
+        assert_eq!(chord('l', cx), Some(Action::ClosePreview));
+        assert_eq!(press(Key::Enter, none(), cx), Some(Action::Activate));
+        assert_eq!(press(Key::Down, none(), cx), Some(Action::Scroll(Move::Down)));
+        assert_eq!(chord('k', cx), Some(Action::Scroll(Move::Up)));
+        assert_eq!(press(Key::End, none(), cx), Some(Action::Scroll(Move::End)));
+        assert_eq!(press(Key::Delete, none(), cx), Some(Action::Ignore));
+        assert_eq!(press(Key::Text("x".into()), none(), cx), Some(Action::Ignore));
+    }
+
+    #[test]
+    fn only_a_fresh_enter_confirms_a_deletion() {
+        let cx = Context { mode: Mode::Confirm, ..LIST };
+        assert_eq!(press(Key::Enter, none(), cx), Some(Action::Confirm));
+        assert_eq!(press(Key::Enter, none(), Context { repeat: true, ..cx }), Some(Action::Ignore));
+        assert_eq!(press(Key::Escape, none(), cx), Some(Action::Cancel));
+        assert_eq!(press(Key::Delete, none(), cx), Some(Action::Ignore));
+    }
+
+    #[test]
+    fn steps_wrap_and_jumps_stop_at_the_ends() {
+        assert_eq!(moved(4, 5, 3, Move::Down), 0);
+        assert_eq!(moved(0, 5, 3, Move::Up), 4);
+        assert_eq!(moved(1, 5, 3, Move::Down), 2);
+        assert_eq!(moved(4, 5, 3, Move::PageUp), 1);
+        assert_eq!(moved(1, 5, 3, Move::PageUp), 0);
+        assert_eq!(moved(3, 5, 3, Move::PageDown), 4);
+        assert_eq!(moved(3, 5, 3, Move::Home), 0);
+        assert_eq!(moved(1, 5, 3, Move::End), 4);
+        for to in [Move::Up, Move::Down, Move::PageDown, Move::End] {
+            assert_eq!(moved(0, 0, 3, to), 0);
+        }
+        assert_eq!(page_size(389.0, 36.0), 9);
+        assert_eq!(page_size(10.0, 36.0), 1);
+    }
+
+    #[test]
+    fn groups_are_offered_only_for_a_search_at_the_top_level() {
+        let groups = vec!["Work".to_owned(), "Home".to_owned()];
+        assert_eq!(matching_groups(&groups, None, "wo"), ["Work"]);
+        assert!(matching_groups(&groups, None, "  ").is_empty());
+        assert!(matching_groups(&groups, Some("Home"), "wo").is_empty());
+        assert_eq!(search_query(None, "  "), None);
+        assert_eq!(search_query(None, " a ").as_deref(), Some("a"));
+        assert_eq!(search_query(Some("My work"), "").as_deref(), Some("category:My work"));
+        assert_eq!(search_query(Some("Work"), "a").as_deref(), Some("category:Work a"));
+    }
+
+    #[test]
+    fn deleting_pinned_or_grouped_entries_asks_first() {
+        let groups = vec!["Work".to_owned()];
+        let entry = |pinned, group: &str| Entry { pinned, groups: vec![group.to_owned()], ..Entry::default() };
+        assert_eq!(delete_question(&entry(true, "Work"), &groups), Some("Delete this pinned entry?"));
+        assert_eq!(delete_question(&entry(false, "Work"), &groups), Some("Delete this grouped entry?"));
+        // System groups, such as URL, are not the user's.
+        assert_eq!(delete_question(&entry(false, "URL"), &groups), None);
+    }
+
+    #[test]
+    fn paste_on_select_is_on_unless_turned_off() {
+        assert!(paste_on_select(None));
+        assert!(paste_on_select(Some("1")));
+        assert!(!paste_on_select(Some("0")));
+    }
+
+    #[test]
+    fn secure_entries_stay_inside_their_group_and_are_never_readable() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-test-{}", std::process::id()));
+        let db = ClipboardDB::open(Some(&dir)).unwrap();
+        db.insert_item("plain note".into(), None).unwrap();
+        let secret = db.insert_item("hunter2 secret".into(), None).unwrap();
+        db.create_group("Vault".into()).unwrap();
+        db.add_to_group(secret, "Vault".into()).unwrap();
+        db.set_group_secure("Vault", true).unwrap();
+        db.seal_secure_items(&[7; 32]).unwrap();
+
+        let top = Listing::load(&db, None, "").unwrap();
+        assert_eq!(top.entries.len(), 1);
+        assert!(top.offered.is_empty());
+        assert_eq!(Listing::load(&db, None, "vau").unwrap().offered, ["Vault"]);
+        assert!(Listing::load(&db, None, "hunter2").unwrap().entries.is_empty());
+
+        let inside = Listing::load(&db, Some("Vault"), "").unwrap();
+        assert_eq!((inside.len(), inside.entries[0].id), (1, secret));
+        assert_eq!(inside.entries[0].label, "••••••••");
+        assert_eq!(inside.entries[0].preview, crate::entry::Preview::Sealed);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

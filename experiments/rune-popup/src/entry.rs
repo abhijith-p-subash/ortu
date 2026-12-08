@@ -2,25 +2,56 @@
 
 use ortu_core::db::ClipboardItem;
 
+#[derive(Default)]
 pub struct Entry {
     pub id: i64,
     pub label: String,
     /// Blob hash of an image entry.
     pub image: Option<String>,
+    pub preview: Preview,
+    pub description: Option<String>,
+    pub pinned: bool,
+    pub groups: Vec<String>,
+}
+
+/// What the full preview of an entry shows.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub enum Preview {
+    /// A sensitive entry: nothing of its content is kept.
+    #[default]
+    Sealed,
+    Image,
+    Text(String),
 }
 
 impl From<ClipboardItem> for Entry {
     fn from(item: ClipboardItem) -> Self {
-        let image = (item.content_type == "image").then(|| item.raw_content.clone());
+        // Sensitive content is never shown, so none of it is kept.
+        let preview = if item.is_sensitive {
+            Preview::Sealed
+        } else if item.content_type == "image" {
+            Preview::Image
+        } else {
+            Preview::Text(item.raw_content.clone())
+        };
+        let image = (preview == Preview::Image).then(|| item.raw_content.clone());
         let description = item.description.filter(|d| !d.is_empty());
-        let shown = match description {
-            Some(description) => description,
-            None if item.is_sensitive => "••••••••".to_owned(),
-            None if image.is_some() => "Image".to_owned(),
-            None => item.raw_content,
+        let shown = match (&description, &preview) {
+            (Some(description), _) => description,
+            (None, Preview::Sealed) => "••••••••",
+            (None, Preview::Image) => "Image",
+            (None, Preview::Text(text)) => text,
         };
         let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
-        Entry { id: item.id, label: line.chars().take(60).collect(), image }
+        Entry {
+            id: item.id,
+            label: line.chars().take(60).collect(),
+            image,
+            preview,
+            description,
+            pinned: item.is_permanent,
+            groups: item.groups,
+        }
     }
 }
 
@@ -58,6 +89,25 @@ mod tests {
     fn sensitive_content_is_never_shown() {
         assert_eq!(label(item("text", "enc:v1:abc", None, true)), "••••••••");
         assert_eq!(label(item("text", "enc:v1:abc", Some("Bank"), true)), "Bank");
+    }
+
+    #[test]
+    fn preview_holds_the_whole_text_and_nothing_sensitive() {
+        let long = "line one\n".repeat(50);
+        assert_eq!(Entry::from(item("text", &long, None, false)).preview, Preview::Text(long));
+        assert_eq!(Entry::from(item("image", "hash", None, false)).preview, Preview::Image);
+        assert_eq!(Entry::from(item("text", "enc:v1:abc", Some("Bank"), true)).preview, Preview::Sealed);
+        let sealed = Entry::from(item("image", "hash", None, true));
+        assert_eq!((sealed.preview, sealed.image, sealed.label.as_str()), (Preview::Sealed, None, "••••••••"));
+    }
+
+    #[test]
+    fn entry_keeps_what_pin_and_delete_need() {
+        let mut source = item("text", "body", Some("Title"), false);
+        source.is_permanent = true;
+        source.groups = vec!["Work".to_owned()];
+        let entry = Entry::from(source);
+        assert_eq!((entry.pinned, entry.groups, entry.description.as_deref()), (true, vec!["Work".to_owned()], Some("Title")));
     }
 
     #[test]
