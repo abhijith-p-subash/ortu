@@ -5,13 +5,17 @@
 //! `ortu-rune-popup --show` shows the popup again (on macOS also Cmd+Ctrl+V);
 //! `ortu-rune-popup --paste-next` pastes the next entry of the paste stack (Cmd+Ctrl+B);
 //! `ortu-rune-popup --copy-stack` copies the focused application's selection into the stack
-//! (Cmd+Ctrl+C).
+//! (Cmd+Ctrl+C);
+//! `ortu-rune-popup --settings` opens the settings window, which also has the help.
 
 mod browse;
 mod capture;
 mod entry;
+mod help;
 mod icons;
 mod palette;
+mod prefs;
+mod settings;
 mod tray;
 
 use std::cell::Cell;
@@ -31,12 +35,13 @@ use rune::Tray;
 use rune::{MacWindowOptions, QuitResponse};
 use rune::{
     App, AppHandle, AppSpec, Color, Cursor, Cx, El, GrowthSpec, Icon, Image, ImageCache, KeyEvent, ScrollSpec,
-    SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
+    SurfaceFit, TextEdit, Tx, Waker, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
 
 use browse::{Action, Choice, Context, Listing, Mode, Move, Request};
 use entry::Preview;
 use palette::{Palette, palette};
+use prefs::Appearance;
 
 /// A card and the space under it. The selected card may be taller.
 const ROW: f32 = 66.0;
@@ -76,8 +81,12 @@ struct Popup {
     group: Option<String>,
     /// The chosen type filter.
     kind: Option<&'static str>,
-    /// The system appearance, noted while drawing because rows cannot ask for it.
+    /// Theme and accent, as set.
+    appearance: Appearance,
+    /// Whether the theme in use is dark, noted while drawing because rows cannot ask for it.
     dark: Cell<bool>,
+    /// The settings window, once opened.
+    settings: Option<WindowHandle>,
     /// Row of the selection, group rows first.
     picked: usize,
     preview: Option<Shown>,
@@ -133,6 +142,28 @@ fn preview_room(window: (f32, f32)) -> (f32, f32) {
 }
 
 impl Popup {
+    fn palette(&self) -> Palette {
+        palette(self.dark.get(), self.appearance.accent)
+    }
+
+    /// Takes up what the settings window changed.
+    fn apply_settings(&mut self) {
+        self.appearance = Appearance::load(&self.db);
+        self.reload();
+    }
+
+    /// Opens the settings window, or brings the open one to the front.
+    fn open_settings(&mut self) {
+        match &self.settings {
+            Some(window) if !window.is_closed() => window.open(),
+            _ => {
+                let window = rune::open_window(settings::window(self.db.clone(), self.me.clone()));
+                window.open();
+                self.settings = Some(window);
+            }
+        }
+    }
+
     fn toggle_pause(&mut self) {
         let paused = !self.paused.fetch_xor(true, Ordering::Relaxed);
         if let Err(e) = self.db.set_setting("capture_paused", if paused { "1" } else { "0" }) {
@@ -152,6 +183,7 @@ impl Popup {
         self.preview = None;
         self.deleting = None;
         self.picker = None;
+        self.appearance = Appearance::load(&self.db);
         self.search();
     }
 
@@ -246,6 +278,7 @@ impl Popup {
             Request::Show => self.open(tx),
             Request::PasteNext => self.paste_next(),
             Request::CopyStack => self.copy_to_stack(),
+            Request::Settings => self.open_settings(),
         }
     }
 
@@ -406,6 +439,7 @@ impl Popup {
                 }
             }
             Action::ResetSize => self.reset_size(tx),
+            Action::Settings => self.show_settings(tx),
             Action::PickMove(to) => self.move_pick(to, tx),
             Action::Pick => self.pick_selected(tx),
             Action::ClosePicker => self.close_picker(),
@@ -414,6 +448,12 @@ impl Popup {
             Action::Ignore => {}
         }
         true
+    }
+
+    /// Opens the settings from the popup, which gets out of the way.
+    fn show_settings(&mut self, tx: &mut Tx) {
+        self.open_settings();
+        tx.close_window();
     }
 
     fn activate(&mut self, tx: &mut Tx) {
@@ -450,11 +490,7 @@ impl Popup {
             return;
         }
         dismiss(tx);
-        let setting = self.db.get_setting("paste_on_select").unwrap_or_else(|e| {
-            eprintln!("cannot read the settings: {e}");
-            None
-        });
-        if !browse::paste_on_select(setting.as_deref()) {
+        if !prefs::PASTE_ON_SELECT.on(&self.db) {
             return;
         }
         if !may_send_keys() {
@@ -640,7 +676,7 @@ fn icon_button(key: String, drawing: &'static Icon, name: &'static str, ink: Col
 }
 
 fn list_row(s: &Popup, n: usize) -> El {
-    let p = palette(s.dark.get());
+    let p = s.palette();
     let on = n == s.picked;
     let mut card = row()
         .w_full()
@@ -771,8 +807,7 @@ fn choice_key(choice: &Choice) -> String {
     }
 }
 
-fn picker_view(picker: &Picker, listing: &Listing, dark: bool) -> El {
-    let p = palette(dark);
+fn picker_view(picker: &Picker, listing: &Listing, p: Palette) -> El {
     let field = text_input(&picker.name, type_::BODY.lh(26.0))
         .key("picker-name")
         .label("Group name")
@@ -873,8 +908,7 @@ fn picture_view(picture: &Picture, zoom: Option<f32>, window: (f32, f32)) -> El 
         .child(image)
 }
 
-fn preview_view(shown: &Shown, dark: bool, window: (f32, f32)) -> El {
-    let p = palette(dark);
+fn preview_view(shown: &Shown, p: Palette, window: (f32, f32)) -> El {
     let note = |message: &'static str| text(message).font(small(12.0, 400.0)).color(p.fg.alpha(0.5)).wrap();
     let line = p.overlay.alpha(0.08);
     let content = match &shown.content {
@@ -938,8 +972,7 @@ fn preview_view(shown: &Shown, dark: bool, window: (f32, f32)) -> El {
         ))
 }
 
-fn confirm_view(question: &'static str, dark: bool) -> El {
-    let p = palette(dark);
+fn confirm_view(question: &'static str, p: Palette) -> El {
     // Keys, not buttons: a click anywhere cancels, so neither may look clickable.
     let primary = text("Enter: delete").font(small(12.0, 600.0)).color(p.accent);
     let keys = row()
@@ -972,7 +1005,7 @@ fn confirm_view(question: &'static str, dark: bool) -> El {
 
 /// The entry count on the left and the keys on the right.
 fn footer(s: &Popup) -> El {
-    let p = palette(s.dark.get());
+    let p = s.palette();
     let command = if cfg!(target_os = "macos") { "\u{2318}" } else { "ctrl+" };
     let count = match s.list.entries.len() {
         1 => "1 entry".to_owned(),
@@ -1001,9 +1034,9 @@ fn footer(s: &Popup) -> El {
 }
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
-    s.dark.set(cx.system_dark());
+    s.dark.set(s.appearance.theme.dark(cx.system_dark()));
     s.size.set(cx.window_size());
-    let p = palette(s.dark.get());
+    let p = s.palette();
     // Instead of the system's accent.
     cx.focus_ring(2.0, 1.0, p.accent);
     let placeholder = match &s.group {
@@ -1057,6 +1090,12 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             );
         }
     }
+    header = header.child(
+        icon_button("gear".to_owned(), &icons::GEAR, "Settings", p.fg.alpha(0.35), Color::TRANSPARENT)
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .on_press_tx(Popup::show_settings),
+    );
     // A selected card is taller: easing to that would draw its text out of place.
     let rows = col().key("rows").w_full().growth(GrowthSpec::default()).instant_changes().virtual_rows(
         s.list.len(),
@@ -1115,13 +1154,13 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     }
     root = root.child(list.min_h(0.0)).child(rule(p.overlay.alpha(0.05))).child(footer(s));
     if let Some(shown) = &s.preview {
-        root = root.child(preview_view(shown, s.dark.get(), s.size.get()));
+        root = root.child(preview_view(shown, s.palette(), s.size.get()));
     }
     if let Some((_, question)) = s.deleting {
-        root = root.child(confirm_view(question, s.dark.get()));
+        root = root.child(confirm_view(question, s.palette()));
     }
     if let Some(picker) = &s.picker {
-        root = root.child(picker_view(picker, &s.list, s.dark.get()));
+        root = root.child(picker_view(picker, &s.list, s.palette()));
     }
     root
 }
@@ -1218,7 +1257,9 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
             query: TextEdit::new(""),
             group: None,
             kind: None,
+            appearance: Appearance::default(),
             dark: Cell::new(true),
+            settings: None,
             picked: 0,
             preview: None,
             deleting: None,
@@ -1896,6 +1937,24 @@ mod tests {
         settle(&mut rt);
         assert_eq!(first, shown(&rt));
         finish(dir, db, rt);
+    }
+
+    #[test]
+    fn the_gear_command_comma_and_the_request_open_the_settings() {
+        type Open = fn(&mut Runtime<Popup>);
+        let ways: [(&str, Open); 3] = [
+            ("settings-gear", |rt| click(rt, "gear")),
+            ("settings-comma", |rt| ctrl(rt, ',')),
+            ("settings-request", |rt| rt.update(|s, tx| s.serve(Request::Settings, tx))),
+        ];
+        for (name, open) in ways {
+            let (dir, db, mut rt) = start(name, |_| {});
+            assert!(rt.state.settings.is_none());
+            open(&mut rt);
+            let window = rt.state.settings.as_ref().map(|w| w.key().to_owned());
+            assert_eq!(window.as_deref(), Some(settings::WINDOW), "{name}");
+            finish(dir, db, rt);
+        }
     }
 
     #[test]

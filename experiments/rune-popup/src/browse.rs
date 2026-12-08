@@ -65,6 +65,8 @@ pub enum Action {
     /// Add the selected entry to the paste stack.
     Stack,
     ResetSize,
+    /// Open the settings window.
+    Settings,
     PickMove(Move),
     /// Add the entry to the highlighted group.
     Pick,
@@ -108,6 +110,9 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
     };
     if chord == Some('0') {
         return Some(Action::ResetSize);
+    }
+    if chord == Some(',') {
+        return Some(Action::Settings);
     }
     match cx.mode {
         // The rest is typed into the picker's field.
@@ -251,11 +256,6 @@ pub fn delete_question(entry: &Entry, groups: &[String]) -> Option<&'static str>
     }
 }
 
-/// `paste_on_select` setting: on unless explicitly turned off.
-pub fn paste_on_select(setting: Option<&str>) -> bool {
-    setting != Some("0")
-}
-
 /// A row of the group picker.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Choice {
@@ -311,6 +311,7 @@ pub enum Request {
     Show,
     PasteNext,
     CopyStack,
+    Settings,
 }
 
 impl Request {
@@ -319,11 +320,13 @@ impl Request {
             Request::Show => "show",
             Request::PasteNext => "paste-next",
             Request::CopyStack => "copy-stack",
+            Request::Settings => "settings",
         }
     }
 
     pub fn parse(message: &str) -> Option<Request> {
-        [Request::Show, Request::PasteNext, Request::CopyStack].into_iter().find(|r| r.message() == message)
+        let all = [Request::Show, Request::PasteNext, Request::CopyStack, Request::Settings];
+        all.into_iter().find(|r| r.message() == message)
     }
 
     /// The command line form, `--` and the message.
@@ -463,6 +466,15 @@ mod tests {
     }
 
     #[test]
+    fn command_comma_opens_the_settings_from_every_mode() {
+        for mode in [Mode::List, Mode::Preview, Mode::Confirm, Mode::Picker] {
+            assert_eq!(chord(',', Context { mode, ..LIST }), Some(Action::Settings));
+        }
+        assert_eq!(press(Key::Command(','), command(), LIST), Some(Action::Settings));
+        assert_eq!(press(Key::Text(",".into()), none(), LIST), None);
+    }
+
+    #[test]
     fn the_group_picker_takes_arrows_enter_and_escape_and_leaves_typing() {
         let cx = Context { mode: Mode::Picker, ..LIST };
         assert_eq!(press(Key::Down, none(), cx), Some(Action::PickMove(Move::Down)));
@@ -501,6 +513,8 @@ mod tests {
         assert_eq!(Request::parse("paste-next"), Some(Request::PasteNext));
         assert_eq!(Request::parse("copy-stack"), Some(Request::CopyStack));
         assert_eq!(Request::parse(""), None);
+        assert_eq!(Request::parse("settings"), Some(Request::Settings));
+        assert_eq!(Request::from_flag("--settings"), Some(Request::Settings));
         assert_eq!(Request::from_flag("--paste-next"), Some(Request::PasteNext));
         assert_eq!(Request::from_flag("--copy-stack"), Some(Request::CopyStack));
         assert_eq!(Request::from_flag("--show"), Some(Request::Show));
@@ -583,13 +597,6 @@ mod tests {
         assert_eq!(delete_question(&entry(false, "Work"), &groups), Some("Delete this grouped entry?"));
         // System groups, such as URL, are not the user's.
         assert_eq!(delete_question(&entry(false, "URL"), &groups), None);
-    }
-
-    #[test]
-    fn paste_on_select_is_on_unless_turned_off() {
-        assert!(paste_on_select(None));
-        assert!(paste_on_select(Some("1")));
-        assert!(!paste_on_select(Some("0")));
     }
 
     #[test]
