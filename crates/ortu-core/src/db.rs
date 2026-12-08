@@ -344,7 +344,31 @@ impl ClipboardDB {
             )?;
         }
 
+        // Without this the index keeps the text of deleted and rewritten rows.
+        conn.execute_batch("INSERT INTO history_fts(history_fts, rank) VALUES('secure-delete', 1);")?;
+
+        // Once: drop what earlier versions left behind.
+        let scrubbed: bool = conn
+            .query_row("SELECT 1 FROM app_meta WHERE key = 'fts_scrubbed'", [], |_| Ok(true))
+            .unwrap_or(false);
+        if !scrubbed {
+            // Retried on the next start if it fails, for example on a full disk.
+            let clean = conn.execute_batch(
+                "INSERT INTO history_fts(history_fts) VALUES('rebuild');
+                 VACUUM;",
+            );
+            if clean.is_ok() {
+                Self::empty_write_ahead_log(conn);
+                conn.execute("INSERT INTO app_meta (key, value) VALUES ('fts_scrubbed', '1')", [])?;
+            }
+        }
+
         Ok(true)
+    }
+
+    /// The write-ahead log keeps earlier versions of a page, clear text included.
+    fn empty_write_ahead_log(conn: &Connection) {
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
 
     fn open_fallback_connection() -> Result<Connection> {
@@ -1132,6 +1156,7 @@ impl ClipboardDB {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         conn.execute("DELETE FROM history WHERE id = ?1", params![id])?;
         let _ = Self::prune_orphan_blobs(&conn);
+        Self::empty_write_ahead_log(&conn);
         Ok(())
     }
 
@@ -1152,6 +1177,9 @@ impl ClipboardDB {
             "UPDATE history SET raw_content = ?1, is_sensitive = ?2 WHERE id = ?3",
             params![content, is_sensitive, id],
         )?;
+        if is_sensitive {
+            Self::empty_write_ahead_log(&conn);
+        }
         Ok(())
     }
 
@@ -1431,7 +1459,7 @@ impl ClipboardDB {
         // Rewrite the search index and empty the write-ahead log, which would
         // otherwise still hold the clear text.
         let _ = conn.execute("INSERT INTO history_fts(history_fts) VALUES('optimize')", []);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Self::empty_write_ahead_log(&conn);
         Ok(())
     }
 
@@ -1805,6 +1833,70 @@ impl ClipboardDB {
 
 #[cfg(test)]
 mod tests {
+    /// A database on disk, and whether any of its files still holds `needle`.
+    fn on_disk(name: &str) -> (std::path::PathBuf, ClipboardDB) {
+        let dir = std::env::temp_dir().join(format!("ortu-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = ClipboardDB::from_connection(Connection::open(dir.join("t.db")).unwrap()).unwrap();
+        (dir, db)
+    }
+
+    fn holds(dir: &std::path::Path, needle: &str) -> bool {
+        ["t.db", "t.db-wal"].iter().any(|name| {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
+    }
+
+    #[test]
+    fn masking_an_entry_leaves_no_clear_text_on_disk() {
+        let (dir, db) = on_disk("mask");
+        let id = labelled(&db, "text", "zebrafish passphrase", "label");
+        db.set_raw_and_sensitive(id, "enc:v1:sealed", true).unwrap();
+        let leaked = holds(&dir, "zebrafish");
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!leaked, "clear text left on disk");
+    }
+
+    #[test]
+    fn deleting_an_entry_leaves_no_clear_text_on_disk() {
+        let (dir, db) = on_disk("delete");
+        let id = labelled(&db, "text", "zebrafish passphrase", "label");
+        labelled(&db, "text", "kept entry", "other");
+        db.delete_item(id).unwrap();
+        let leaked = holds(&dir, "zebrafish");
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!leaked, "clear text left on disk");
+    }
+
+    #[test]
+    fn opening_an_older_database_scrubs_what_was_left_behind() {
+        let (dir, db) = on_disk("scrub");
+        let id = labelled(&db, "text", "zebrafish passphrase", "label");
+        {
+            // What an earlier version did: no secure delete in the index.
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO history_fts(history_fts, rank) VALUES('secure-delete', 0);
+                 DELETE FROM app_meta WHERE key = 'fts_scrubbed';",
+            )
+            .unwrap();
+            conn.execute("UPDATE history SET raw_content = 'enc:v1:sealed' WHERE id = ?1", params![id])
+                .unwrap();
+        }
+        drop(db);
+        assert!(holds(&dir, "zebrafish"), "the leftover was not reproduced");
+        let db = ClipboardDB::from_connection(Connection::open(dir.join("t.db")).unwrap()).unwrap();
+        let leaked = holds(&dir, "zebrafish");
+        let found = db.get_history(Some("label".to_string())).unwrap().len();
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!leaked, "clear text left on disk");
+        assert_eq!(found, 1, "the entry is still searchable");
+    }
+
     use super::*;
 
     fn memory_db() -> ClipboardDB {
