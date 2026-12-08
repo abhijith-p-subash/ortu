@@ -19,6 +19,8 @@ sha2 = "0.10"
 enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
 log = "0.4"
 regex = "1"
+# Only System::boot_time() is used: no default components (disk/net/process).
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 # wayland-data-control lets the listener read the clipboard on Wayland without
 # a focused window (Linux only; no effect elsewhere).
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }

@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
-use sysinfo::System;
 use tauri::Emitter;
 use tauri::Manager;
 use tauri::menu::{Menu, MenuItem};
@@ -231,7 +230,7 @@ pub fn run() {
                     return Err(e.into());
                 }
             };
-            let boot_session_id = current_boot_session_id();
+            let boot_session_id = ortu_core::boot::boot_session_id();
             match db.clear_ephemeral_on_boot_change(&boot_session_id) {
                 Ok(_) => startup_trace("setup: boot cleanup ok"),
                 Err(e) => {
@@ -505,11 +504,6 @@ pub(crate) fn startup_trace(message: &str) {
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(file, "[{}] {}", now, message);
     }
-}
-
-fn current_boot_session_id() -> String {
-    // Stable across app restarts, changes on OS reboot.
-    format!("{}", System::boot_time())
 }
 
 /// Paints the main window's native titlebar to match the active UI theme so the

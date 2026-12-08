@@ -21,15 +21,15 @@ mod tray;
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ortu_core::db::ClipboardDB;
-use ortu_core::{crypto, paste};
+use ortu_core::{boot, crypto, paste};
 use rune::tok::{self, type_};
 use rune::Tray;
 use rune::{MacWindowOptions, QuitResponse};
@@ -65,6 +65,8 @@ const BANNER: f32 = 30.0;
 const PICKER_LIST: &str = "picker-list";
 /// How far an arrow key scrolls the preview.
 const LINE: f32 = 40.0;
+/// How often the retention limits are applied while running, as in the app.
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
 struct Popup {
     data_dir: PathBuf,
@@ -149,7 +151,28 @@ impl Popup {
     /// Takes up what the settings window changed.
     fn apply_settings(&mut self) {
         self.appearance = Appearance::load(&self.db);
+        self.reread();
+    }
+
+    /// Reads the list again after entries may have been deleted under an open popup: the
+    /// selection stays on its entry, and whatever showed a deleted one closes.
+    fn reread(&mut self) {
+        let selected = self.selected();
         self.reload();
+        if let Some(n) = self.list.entries.iter().position(|e| Some(e.id) == selected) {
+            self.picked = self.list.offered.len() + n;
+        }
+        let db = self.db.clone();
+        let gone = |id| db.get_items_by_ids(&[id]).is_ok_and(|items| items.is_empty());
+        if self.preview.as_ref().is_some_and(|p| gone(p.id)) {
+            self.close_preview();
+        }
+        if self.picker.as_ref().is_some_and(|p| gone(p.id)) {
+            self.close_picker();
+        }
+        if self.deleting.is_some_and(|(id, _)| gone(id)) {
+            self.deleting = None;
+        }
     }
 
     /// Opens the settings window, or brings the open one to the front.
@@ -1227,6 +1250,31 @@ fn saved_size(db: &ClipboardDB) -> (f32, f32) {
     browse::popup_size(db.get_setting("popup_size").ok().flatten().as_deref())
 }
 
+/// Opens the database and applies the history retention, as the app does when it starts.
+fn open_database(data_dir: &Path) -> Result<Arc<ClipboardDB>, String> {
+    let db = ClipboardDB::open(Some(data_dir)).map_err(|e| e.to_string())?;
+    db.clear_ephemeral_on_boot_change(&boot::boot_session_id()).map_err(|e| e.to_string())?;
+    // A failure here leaves the limits to the next pass.
+    if let Err(e) = db.prune_expired() {
+        eprintln!("cannot apply the history retention: {e}");
+    }
+    Ok(Arc::new(db))
+}
+
+/// Applies the retention limits again and again, for as long as the database is in use.
+fn prune_every(period: Duration, db: Weak<ClipboardDB>, me: AppHandle<Popup>) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(period);
+            let Some(db) = db.upgrade() else { break };
+            if let Err(e) = db.prune_expired() {
+                eprintln!("cannot apply the history retention: {e}");
+            }
+            me.update(|s, _| s.reread());
+        }
+    });
+}
+
 /// Asks the resident instance to do something.
 fn ask(request: Request) -> std::io::Result<()> {
     UnixStream::connect(socket_path())?.write_all(request.message().as_bytes())
@@ -1292,8 +1340,8 @@ fn main() {
     }
     let data_dir = arg.map(PathBuf::from).unwrap_or_else(default_data_dir);
     // Its own data, seeded by make-db.sh: never the live Ortu database.
-    let db = match ClipboardDB::open(Some(&data_dir)) {
-        Ok(db) => Arc::new(db),
+    let db = match open_database(&data_dir) {
+        Ok(db) => db,
         Err(e) => {
             eprintln!("cannot open {}: {e}", data_dir.display());
             std::process::exit(1);
@@ -1311,6 +1359,7 @@ fn main() {
             });
             s.tray = tray::start(s.me.clone(), s.paused.load(Ordering::Relaxed));
             listen(s.me.clone());
+            prune_every(PRUNE_EVERY, Arc::downgrade(&s.db), s.me.clone());
         };
         // An exit with no line before it was not a quit the application saw.
         let app = popup_app(data_dir, db, Some(setup))
@@ -1984,5 +2033,102 @@ mod tests {
             assert_eq!((keys[0] + keys[2]).round(), size.0 - 12.0);
         }
         finish(dir, db, rt);
+    }
+
+    /// A pinned, a manual, a grouped and a loose entry.
+    fn protected_and_loose(db: &ClipboardDB) {
+        db.insert_item("pinned".into(), None).unwrap();
+        db.toggle_permanent(id_of(db, "pinned")).unwrap();
+        db.add_manual_item("manual".into(), None, None).unwrap();
+        db.insert_item("grouped".into(), None).unwrap();
+        db.create_group("Work".into()).unwrap();
+        db.add_to_group(id_of(db, "grouped"), "Work".into()).unwrap();
+        db.insert_item("loose".into(), None).unwrap();
+    }
+
+    fn contents(db: &ClipboardDB) -> Vec<String> {
+        let mut all: Vec<_> = db.get_history(None).unwrap().into_iter().map(|i| i.raw_content).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn starting_after_a_reboot_clears_what_on_reboot_does_not_protect() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-reboot-{}", std::process::id()));
+        let db = ClipboardDB::open(Some(&dir)).unwrap();
+        protected_and_loose(&db);
+        db.clear_ephemeral_on_boot_change("an earlier boot").unwrap();
+        db.set_setting("retention_days", "reboot").unwrap();
+        drop(db);
+        let db = open_database(&dir).unwrap();
+        assert_eq!(contents(&db), ["grouped", "manual", "pinned"]);
+        // Starting again within the same boot keeps what has been copied since.
+        db.insert_item("since".into(), None).unwrap();
+        drop(db);
+        let db = open_database(&dir).unwrap();
+        assert_eq!(contents(&db), ["grouped", "manual", "pinned", "since"]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn starting_applies_the_retention_limits() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-limit-{}", std::process::id()));
+        let db = ClipboardDB::open(Some(&dir)).unwrap();
+        db.insert_item("older".into(), None).unwrap();
+        protected_and_loose(&db);
+        db.set_setting("retention_max_items", "1").unwrap();
+        drop(db);
+        let db = open_database(&dir).unwrap();
+        assert_eq!(contents(&db), ["grouped", "loose", "manual", "pinned"]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_periodic_pass_prunes_and_the_list_and_stack_follow() {
+        let (dir, db, mut rt) = start("periodic", |db| {
+            for content in ["low", "high"] {
+                db.add_manual_item(content.into(), None, None).unwrap();
+            }
+            for content in ["a", "b", "c"] {
+                db.insert_item(content.into(), None).unwrap();
+            }
+        });
+        let (high, a, c) = (id_of(&db, "high"), id_of(&db, "a"), id_of(&db, "c"));
+        rt.state.stack = vec![a, c];
+        rt.state.picked = rt.state.list.entries.iter().position(|e| e.id == high).unwrap();
+        db.set_setting("retention_max_items", "1").unwrap();
+        prune_every(Duration::from_millis(10), Arc::downgrade(&db), rt.state.me.clone());
+        std::thread::sleep(Duration::from_millis(300));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(contents(&db), ["c", "high", "low"]);
+        assert_eq!((rt.state.list.entries.len(), rt.state.stack.clone()), (3, vec![c]));
+        // The selection stays on its entry although rows above it are gone.
+        assert_eq!(rt.state.selected(), Some(high));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn a_preview_or_picker_of_a_pruned_entry_closes() {
+        for open in ["preview", "picker"] {
+            let (dir, db, mut rt) = start(&format!("pruned-{open}"), |db| {
+                db.insert_item("old".into(), None).unwrap();
+                db.insert_item("new".into(), None).unwrap();
+            });
+            let old = id_of(&db, "old");
+            rt.state.picked = 1;
+            if open == "preview" {
+                rt.state.open_preview();
+            } else {
+                rt.state.open_picker(old);
+            }
+            db.set_setting("retention_max_items", "1").unwrap();
+            db.prune_expired().unwrap();
+            rt.state.apply_settings();
+            assert!(rt.state.preview.is_none() && rt.state.picker.is_none(), "{open}");
+            assert!(rt.state.query.focused, "{open}");
+            finish(dir, db, rt);
+        }
     }
 }

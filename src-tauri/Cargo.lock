@@ -3291,6 +3291,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sysinfo",
  "wayland-client",
  "wayland-protocols-wlr",
  "wl-clipboard-rs",

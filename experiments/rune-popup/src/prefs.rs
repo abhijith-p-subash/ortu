@@ -8,6 +8,32 @@ pub const THEME: &str = "theme";
 pub const ACCENT: &str = "accent_color";
 pub const PASTE_SHORTCUT: &str = "linux_paste_shortcut";
 
+/// How long history is kept, and how many entries; both read by `ortu-core`.
+pub const RETENTION_DAYS: &str = "retention_days";
+pub const RETENTION_MAX: &str = "retention_max_items";
+
+/// Values and labels of "Keep history for".
+pub const RETENTION_DAY_CHOICES: [(&str, &str); 5] =
+    [("reboot", "On reboot"), ("0", "Forever"), ("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
+
+/// Values and labels of "Max items".
+pub const RETENTION_MAX_CHOICES: [(i64, &str); 5] =
+    [(0, "Unlimited"), (500, "500"), (1000, "1,000"), (5000, "5,000"), (10000, "10,000")];
+
+/// The chosen "Keep history for"; unset is forever.
+pub fn retention_days(db: &ClipboardDB) -> String {
+    value(db, RETENTION_DAYS).filter(|days| !days.trim().is_empty()).unwrap_or_else(|| "0".to_owned())
+}
+
+/// The chosen "Max items"; unset is unlimited.
+pub fn retention_max(db: &ClipboardDB) -> i64 {
+    value(db, RETENTION_MAX).and_then(|max| max.parse().ok()).unwrap_or(0)
+}
+
+pub fn is_preset(max: i64) -> bool {
+    RETENTION_MAX_CHOICES.iter().any(|(value, _)| *value == max)
+}
+
 /// An on/off setting, stored as `1` or `0`.
 pub struct Toggle {
     pub key: &'static str,

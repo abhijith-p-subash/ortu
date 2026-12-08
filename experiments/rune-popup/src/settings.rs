@@ -8,8 +8,8 @@ use std::sync::Arc;
 use ortu_core::db::ClipboardDB;
 use rune::tok::{self, type_};
 use rune::{
-    App, AppHandle, AppSpec, Color, Cx, El, Key, KeyEvent, MacWindowOptions, ScrollSpec, Tx, WindowOptions, WindowSpec,
-    col, el, row, text,
+    App, AppHandle, AppSpec, Color, Cx, El, Key, KeyEvent, MacWindowOptions, ScrollSpec, TextEdit, Tx, WindowOptions,
+    WindowSpec, col, el, row, text, text_input,
 };
 
 use crate::browse::{Action, Move};
@@ -37,9 +37,39 @@ pub struct Settings {
     /// How far down the part in front is scrolled.
     offset: Rc<Cell<f32>>,
     failed: bool,
+    /// The custom "Max items" being typed.
+    custom: TextEdit,
+    /// What became of the last change to the history retention.
+    notice: Option<String>,
 }
 
 impl Settings {
+    /// Saves both retention settings and applies them at once, as the app's page does.
+    fn retain(&mut self, days: &str, max: i64) {
+        if prefs::is_preset(max) {
+            self.custom.clear();
+        }
+        let done = self
+            .db
+            .set_setting(prefs::RETENTION_DAYS, days)
+            .and_then(|()| self.db.set_setting(prefs::RETENTION_MAX, &max.to_string()))
+            .and_then(|()| self.db.prune_expired());
+        self.notice = Some(match done {
+            Ok(()) => "Retention updated".to_owned(),
+            Err(e) => format!("Failed: {e}"),
+        });
+        self.popup.update(|popup, _| popup.apply_settings());
+    }
+
+    /// Only on submit: a lower limit deletes entries right away, so it must never take
+    /// effect halfway through typing a number.
+    fn submit_custom(&mut self) {
+        match self.custom.text.trim().parse::<i64>() {
+            Ok(max) if max >= 1 => self.retain(&prefs::retention_days(&self.db), max),
+            _ => self.notice = Some("Enter a whole number of 1 or more".to_owned()),
+        }
+    }
+
     fn set(&mut self, key: &'static str, value: &str) {
         self.failed = self.db.set_setting(key, value).inspect_err(|e| eprintln!("cannot save the setting: {e}")).is_err();
         self.popup.update(|popup, _| popup.apply_settings());
@@ -54,6 +84,10 @@ impl Settings {
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let body = if self.help { HELP_BODY } else { BODY };
+        // The ends of the typed number, not of the page.
+        if self.custom.focused && matches!(ev.key, Key::Home | Key::End) {
+            return false;
+        }
         let Some(action) = action(ev) else { return false };
         match action {
             Action::Close => tx.close_window(),
@@ -90,7 +124,11 @@ fn app(db: Arc<ClipboardDB>, popup: AppHandle<Popup>) -> App<Settings> {
         .app_id(APP_ID)
         .tab_visits_controls(true)
         .on_key_capture(Settings::key)
-        .init(move || Settings { db, popup, help: false, offset: Rc::default(), failed: false })
+        .init(move || {
+            let max = prefs::retention_max(&db);
+            let custom = TextEdit::new(if prefs::is_preset(max) { String::new() } else { max.to_string() });
+            Settings { db, popup, help: false, offset: Rc::default(), failed: false, custom, notice: None }
+        })
 }
 
 /// The window to hand to `rune::open_window`.
@@ -152,6 +190,70 @@ fn segments(p: &Palette) -> El {
     row().padding(2.0).gap(2.0).radius(10.0).fill(p.overlay.alpha(0.06)).border(1.0, p.overlay.alpha(0.1))
 }
 
+fn history(s: &Settings, p: &Palette) -> El {
+    let days = prefs::retention_days(&s.db);
+    let max = prefs::retention_max(&s.db);
+    let mut ages = segments(p);
+    for (value, label) in prefs::RETENTION_DAY_CHOICES {
+        let button = segment(format!("retention-days-{value}"), label, days == value, p);
+        ages = ages.child(button.on_press(move |s: &mut Settings| s.retain(value, prefs::retention_max(&s.db))));
+    }
+    let mut limits = segments(p);
+    for (value, label) in prefs::RETENTION_MAX_CHOICES {
+        let button = segment(format!("retention-max-{value}"), label, max == value, p);
+        limits = limits.child(button.on_press(move |s: &mut Settings| s.retain(&prefs::retention_days(&s.db), value)));
+    }
+    let (label_ink, edge) = if prefs::is_preset(max) {
+        (p.fg.alpha(0.4), p.overlay.alpha(0.12))
+    } else {
+        (p.accent, p.accent)
+    };
+    let field = text_input(&s.custom, type_::BODY.lh(22.0))
+        .key("custom-max")
+        .label("Custom")
+        .single_line()
+        .w(90.0)
+        .color(p.fg.alpha(0.8))
+        .caret(p.fg, p.accent.alpha(0.3))
+        .placeholder("e.g. 20000", p.placeholder)
+        .on_edit(|s: &mut Settings| &mut s.custom)
+        .on_submit(|s: &mut Settings, _| s.submit_custom());
+    let set = segment("retention-set".into(), "Set", false, p)
+        .border(1.0, p.overlay.alpha(0.12))
+        .on_press(Settings::submit_custom);
+    let custom = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .justify_end()
+        .child(words("Custom", 11.0, 500.0, label_ink))
+        .child(row().h(26.0).px(8.0).radius(8.0).center_y().border(1.0, edge).child(field))
+        .child(set);
+    let kept = if days == "reboot" {
+        "On reboot clears all ungrouped & unpinned items every time your computer restarts."
+    } else {
+        "History is kept across restarts; older ungrouped items are cleared per the limits above."
+    };
+    let choice = |title: &str, buttons: El| {
+        col().w_full().gap(6.0).child(words(title, 13.0, 500.0, p.fg.alpha(0.85))).child(row().child(buttons))
+    };
+    let mut body = col()
+        .w_full()
+        .padding(14.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(p.surface)
+        .border(1.0, p.overlay.alpha(0.08))
+        .child(choice("Keep history for", ages))
+        .child(choice("Max items", limits))
+        .child(custom)
+        .child(words(format!("{kept} Pinned items and items in your groups are always kept."), 11.0, 400.0, p.fg.alpha(0.5)));
+    if let Some(notice) = &s.notice {
+        body = body.child(words(notice.clone(), 12.0, 600.0, p.accent));
+    }
+    col().w_full().gap(8.0).child(heading("History", p)).child(body)
+}
+
 fn settings_part(s: &Settings, look: Appearance, p: &Palette) -> El {
     let db = &s.db;
     let mut themes = segments(p);
@@ -205,6 +307,7 @@ fn settings_part(s: &Settings, look: Appearance, p: &Palette) -> El {
         .child(appearance)
         .child(popup)
         .child(group("Privacy").child(switch(db, &prefs::AUTO_MASK, p)).child(switch(db, &prefs::SKIP_CONCEALED, p)))
+        .child(history(s, p))
 }
 
 fn help_part(p: &Palette) -> El {
@@ -285,7 +388,7 @@ mod tests {
             popup.state.refresh();
             popup.frame(0.0);
             // Tall enough to show every setting.
-            let mut settings = app(db.clone(), handle).headless_runtime((SIZE.0, 900.0), Env::new(true, 1.0));
+            let mut settings = app(db.clone(), handle).headless_runtime((SIZE.0, 1400.0), Env::new(true, 1.0));
             settings.frame(0.0);
             Windows { dir, db, popup, settings }
         }
@@ -428,5 +531,105 @@ mod tests {
         press(&mut w.settings, Key::Home, Mods::default());
         assert_eq!(top(&w.settings), start);
         w.close();
+    }
+
+    /// A loose, a pinned and a grouped entry from long ago, and a loose one from now.
+    fn old_and_new(db: &ClipboardDB) {
+        let old = |content: &str, group: &str, pinned: bool| {
+            format!(
+                r#"{{"id":0,"content_type":"text","raw_content":"{content}","category":null,"groups":[{group}],"is_permanent":{pinned},"created_at":"2000-01-01 00:00:00","description":null,"is_manual":false,"is_sensitive":false}}"#
+            )
+        };
+        let history = [old("stale", "", false), old("pinned", "", true), old("grouped", "\"Work\"", false)].join(",");
+        let json = format!(
+            r#"{{"history":[{history}],"groups":[{{"id":0,"name":"Work","is_system":false}}],"exported_at":"2000-01-01 00:00:00"}}"#
+        );
+        db.restore_from_json(&json, "merge").unwrap();
+        db.insert_item("fresh".into(), None).unwrap();
+    }
+
+    fn contents(db: &ClipboardDB) -> Vec<String> {
+        let mut all: Vec<_> = db.get_history(None).unwrap().into_iter().map(|i| i.raw_content).collect();
+        all.sort();
+        all
+    }
+
+    fn type_limit(w: &mut Windows, limit: &str) {
+        w.click("custom-max");
+        for c in limit.chars() {
+            press(&mut w.settings, Key::Text(c.to_string()), Mods::default());
+        }
+    }
+
+    #[test]
+    fn history_retention_offers_the_apps_choices() {
+        let mut w = Windows::open("retention-choices", |_| {});
+        let shown = texts(&w.settings);
+        for label in ["HISTORY", "Keep history for", "On reboot", "Forever", "7 days", "30 days", "90 days"] {
+            assert!(shown.iter().any(|t| t == label), "{label}");
+        }
+        for label in ["Max items", "Unlimited", "500", "1,000", "5,000", "10,000", "Custom", "Set"] {
+            assert!(shown.iter().any(|t| t == label), "{label}");
+        }
+        // Each choice writes both keys, as the app's page does.
+        for mode in ["reboot", "0", "7", "30", "90"] {
+            w.click(&format!("retention-days-{mode}"));
+            assert_eq!(w.stored("retention_days").as_deref(), Some(mode));
+            assert_eq!(w.stored("retention_max_items").as_deref(), Some("0"));
+        }
+        for max in ["0", "500", "1000", "5000", "10000"] {
+            w.click(&format!("retention-max-{max}"));
+            assert_eq!(w.stored("retention_max_items").as_deref(), Some(max));
+            assert_eq!(w.stored("retention_days").as_deref(), Some("90"));
+        }
+        w.close();
+    }
+
+    #[test]
+    fn choosing_an_age_deletes_older_entries_at_once() {
+        let mut w = Windows::open("retention-age", old_and_new);
+        w.click("retention-days-reboot");
+        // On reboot waits for the reboot.
+        assert_eq!(contents(&w.db), ["fresh", "grouped", "pinned", "stale"]);
+        w.click("retention-days-7");
+        assert_eq!(contents(&w.db), ["fresh", "grouped", "pinned"]);
+        assert_eq!(w.popup.state.list.entries.len(), 3);
+        assert!(texts(&w.settings).iter().any(|t| t == "Retention updated"));
+        w.close();
+    }
+
+    #[test]
+    fn a_custom_limit_applies_only_when_submitted() {
+        for submit in ["button", "enter"] {
+            let mut w = Windows::open(&format!("retention-custom-{submit}"), |db| {
+                old_and_new(db);
+                db.insert_item("newest".into(), None).unwrap();
+            });
+            type_limit(&mut w, "1");
+            assert_eq!(w.stored("retention_max_items"), None);
+            assert_eq!(contents(&w.db).len(), 5);
+            if submit == "button" {
+                w.click("retention-set");
+            } else {
+                press(&mut w.settings, Key::Enter, Mods::default());
+                w.popup.frame(1.0 / 60.0);
+            }
+            assert_eq!(w.stored("retention_max_items").as_deref(), Some("1"));
+            assert_eq!(contents(&w.db), ["grouped", "newest", "pinned"]);
+            assert_eq!(w.popup.state.list.entries.len(), 3);
+            w.close();
+        }
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_whole_number_changes_nothing() {
+        for typed in ["", "0", "-1", "1.5", "ten"] {
+            let mut w = Windows::open(&format!("retention-invalid-{}", typed.len()), old_and_new);
+            type_limit(&mut w, typed);
+            w.click("retention-set");
+            assert!(texts(&w.settings).iter().any(|t| t == "Enter a whole number of 1 or more"), "{typed}");
+            assert_eq!((w.stored("retention_max_items"), contents(&w.db).len()), (None, 4), "{typed}");
+            w.close();
+        }
     }
 }

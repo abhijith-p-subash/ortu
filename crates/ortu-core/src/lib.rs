@@ -3,6 +3,7 @@
 // The `objc` macros expand to cfgs the compiler does not know.
 #![allow(unexpected_cfgs)]
 
+pub mod boot;
 pub mod clipboard;
 pub mod crypto;
 pub mod db;
