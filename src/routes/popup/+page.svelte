@@ -326,7 +326,7 @@
         void loadUpdateNotice(); // fire-and-forget: opening the popup must never wait on the network
         const unFocus = await listen("tauri://focus", () => {
           applyTheme(getStoredTheme()); // pick up theme changes made in the main window
-          currentCategory = null; searchQuery = ""; selectedIndex = 0; hoverPreview = null;
+          currentCategory = null; searchQuery = ""; selectedIndex = 0; hoverPreview = null; previewItem = null;
           loadData();
           void loadUpdateNotice(); // picks up a check the main window already paid for
           tick().then(() => {
