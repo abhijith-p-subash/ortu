@@ -295,8 +295,14 @@ impl Popup {
         }
     }
 
-    fn open(&mut self) {
+    /// The list keeps its place when entries arrive above it, so go back to the top.
+    fn restart(&mut self, tx: &mut Tx) {
         self.refresh();
+        tx.scroll_to_y("list", 0.0);
+    }
+
+    fn open(&mut self, tx: &mut Tx) {
+        self.restart(tx);
         // `open` also activates the app, which stays hidden after a paste on macOS.
         self.me.open();
     }
@@ -417,7 +423,10 @@ fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
         .color(t.text)
         .placeholder(placeholder, t.text_secondary)
         .on_edit(|s: &mut Popup| &mut s.query)
-        .on_input_change(|s: &mut Popup, _| s.search());
+        .on_input_change(|s: &mut Popup, tx| {
+            s.search();
+            tx.scroll_to_y("list", 0.0);
+        });
     let mut header = row().h(HEADER).px(16.0).gap(10.0).center_y();
     if let Some(group) = &s.group {
         header = header.child(
@@ -487,8 +496,8 @@ fn listen(me: AppHandle<Popup>) {
                 continue;
             }
             let asked = Instant::now();
-            me.update(move |s, _| {
-                s.open();
+            me.update(move |s, tx| {
+                s.open(tx);
                 eprintln!("show: reloaded in {:?}", asked.elapsed());
             });
         }
@@ -565,7 +574,7 @@ fn main() {
         let app = popup_app(data_dir, db, Some(setup));
         // On Linux the compositor binds the key and runs `--show`.
         #[cfg(target_os = "macos")]
-        let app = app.global_shortcut("cmd+ctrl+v", |s, _| s.open());
+        let app = app.global_shortcut("cmd+ctrl+v", |s, tx| s.open(tx));
         let options = WindowOptions {
             borderless: true,
             resizable: false,
@@ -653,6 +662,37 @@ mod tests {
         plain(&mut rt, Key::Delete);
         plain(&mut rt, Key::Enter);
         assert_eq!((rt.state.list.len(), db.get_history(None).unwrap().len()), (0, 1));
+
+        drop(rt);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_reopened_popup_shows_the_newest_entry() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-top-{}", std::process::id()));
+        let db = Arc::new(ClipboardDB::open(Some(&dir)).unwrap());
+        for n in 0..40 {
+            db.insert_item(format!("item-{n}"), None).unwrap();
+        }
+        let mut rt = popup_app(dir.clone(), db.clone(), None).headless_runtime(SIZE, Env::new(true, 1.0));
+        rt.state.refresh();
+        rt.frame(0.0);
+        let first_row = |rt: &Runtime<Popup>| rt.find(&rt.state.row_key(0)).map(|(_, y)| y);
+        let top = first_row(&rt).expect("the first row is on screen");
+
+        // Left at the top, and then left at the bottom.
+        for key in [None, Some(Key::End)] {
+            if let Some(key) = key {
+                plain(&mut rt, key);
+                rt.frame(1.0);
+            }
+            db.insert_item(format!("new-{}", rt.state.list.len()), None).unwrap();
+            rt.update(|s, tx| s.restart(tx));
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0);
+            assert_eq!(first_row(&rt), Some(top));
+        }
 
         drop(rt);
         drop(db);

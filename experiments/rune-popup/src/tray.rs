@@ -25,9 +25,9 @@ pub fn start(me: AppHandle<Popup>, paused: bool) -> Option<Tray> {
     let icon = icon().map_err(|e| eprintln!("tray icon: {e}")).ok()?;
     let spec = TraySpec::new("ortu-rune-popup", "Ortu Rune", icon).menu(menu(paused));
     Tray::new(spec, move |event| match event {
-        TrayEvent::Activate { .. } => me.update(|s, _| s.open()),
+        TrayEvent::Activate { .. } => me.update(|s, tx| s.open(tx)),
         TrayEvent::Menu(id) => match id.as_str() {
-            "open" => me.update(|s, _| s.open()),
+            "open" => me.update(|s, tx| s.open(tx)),
             "pause" => me.update(|s, _| s.toggle_pause()),
             "quit" => me.quit(),
             _ => {}
