@@ -1,5 +1,6 @@
 //! What a list row shows for a history item.
 
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use ortu_core::db::ClipboardItem;
 
 #[derive(Default)]
@@ -12,6 +13,19 @@ pub struct Entry {
     pub description: Option<String>,
     pub pinned: bool,
     pub groups: Vec<String>,
+    /// When it was last copied, in local time.
+    pub time: String,
+}
+
+/// The hour for today's entries, the date as well for older ones. `created_at` is UTC.
+fn when<Z: TimeZone>(created_at: &str, now: DateTime<Z>) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    let Ok(utc) = NaiveDateTime::parse_from_str(created_at, "%Y-%m-%d %H:%M:%S") else { return String::new() };
+    let local = utc.and_utc().with_timezone(&now.timezone());
+    let format = if local.date_naive() == now.date_naive() { "%H:%M" } else { "%-d %b %H:%M" };
+    local.format(format).to_string()
 }
 
 /// What the full preview of an entry shows.
@@ -56,12 +70,14 @@ impl From<ClipboardItem> for Entry {
         let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
         Entry {
             id: item.id,
-            label: line.chars().take(60).collect(),
+            // More than a card fits, so that the cut shows as an ellipsis.
+            label: line.chars().take(120).collect(),
             image,
             preview,
             description,
             pinned: item.is_permanent,
             groups: item.groups,
+            time: when(&item.created_at, Local::now()),
         }
     }
 }
@@ -69,6 +85,15 @@ impl From<ClipboardItem> for Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_shows_the_hour_today_and_the_date_before_that() {
+        use chrono::{TimeZone, Utc};
+        let now = Utc.with_ymd_and_hms(2026, 3, 5, 18, 0, 0).unwrap();
+        assert_eq!(when("2026-03-05 09:07:30", now), "09:07");
+        assert_eq!(when("2026-03-04 23:59:00", now), "4 Mar 23:59");
+        assert_eq!(when("", now), "");
+    }
 
     #[test]
     fn file_entries_show_names_in_the_list_and_paths_in_the_preview() {
@@ -100,7 +125,7 @@ mod tests {
     fn label_is_one_short_line_and_prefers_the_description() {
         assert_eq!(label(item("text", "a\n  b\tc", None, false)), "a b c");
         assert_eq!(label(item("text", "body", Some("Title"), false)), "Title");
-        assert_eq!(label(item("text", &"x".repeat(200), None, false)).chars().count(), 60);
+        assert_eq!(label(item("text", &"x".repeat(200), None, false)).chars().count(), 120);
     }
 
     #[test]

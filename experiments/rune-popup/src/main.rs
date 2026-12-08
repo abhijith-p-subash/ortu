@@ -31,9 +31,13 @@ use rune::{
 use browse::{Action, Context, Listing, Mode, Move};
 use entry::Preview;
 
-const ROW: f32 = 36.0;
-const SIZE: (f32, f32) = (550.0, 450.0);
-const HEADER: f32 = 48.0;
+/// A card and the space under it.
+const ROW: f32 = 66.0;
+const CARD: f32 = 60.0;
+const SIZE: (f32, f32) = (550.0, 560.0);
+const HEADER: f32 = 56.0;
+/// Type filters next to the search: label and the name the history search knows.
+const KINDS: [(&str, &str); 3] = [("Text", "text"), ("Images", "images"), ("Files", "files")];
 const LIST_PADDING: f32 = 6.0;
 /// How far an arrow key scrolls the preview.
 const LINE: f32 = 40.0;
@@ -51,6 +55,10 @@ struct Popup {
     query: TextEdit,
     /// The open group.
     group: Option<String>,
+    /// The chosen type filter.
+    kind: Option<&'static str>,
+    /// The system appearance, noted while drawing because rows cannot ask for it.
+    dark: Cell<bool>,
     /// Row of the selection, group rows first.
     picked: usize,
     preview: Option<Shown>,
@@ -85,6 +93,7 @@ impl Popup {
         self.query.clear();
         self.query.focused = true;
         self.group = None;
+        self.kind = None;
         self.preview = None;
         self.deleting = None;
         self.search();
@@ -97,7 +106,7 @@ impl Popup {
 
     /// Reads the list again, keeping the selected row.
     fn reload(&mut self) {
-        self.list = Listing::load(&self.db, self.group.as_deref(), &self.query.text).unwrap_or_else(|e| {
+        self.list = Listing::load(&self.db, self.group.as_deref().or(self.kind), &self.query.text).unwrap_or_else(|e| {
             eprintln!("cannot read the history: {e}");
             Listing::default()
         });
@@ -180,15 +189,7 @@ impl Popup {
                 }
             }
             Action::Cancel => self.deleting = None,
-            Action::Pin => {
-                if let Some(id) = self.selected() {
-                    if let Err(e) = self.db.toggle_permanent(id) {
-                        eprintln!("cannot pin the entry: {e}");
-                    }
-                    self.reload();
-                    self.reveal(tx);
-                }
-            }
+            Action::Pin => self.pin(tx),
             Action::LeaveGroup => self.leave_group(tx),
             Action::Close => tx.close_window(),
             Action::Ignore => {}
@@ -200,6 +201,7 @@ impl Popup {
         match self.list.offered.get(self.picked) {
             Some(group) => {
                 self.group = Some(group.clone());
+                self.kind = None;
                 self.query.clear();
                 self.search();
                 tx.scroll_to_y("list", 0.0);
@@ -250,6 +252,22 @@ impl Popup {
                 eprintln!("paste failed: {e}");
             }
         });
+    }
+
+    fn pin(&mut self, tx: &mut Tx) {
+        let Some(id) = self.selected() else { return };
+        if let Err(e) = self.db.toggle_permanent(id) {
+            eprintln!("cannot pin the entry: {e}");
+        }
+        self.reload();
+        self.reveal(tx);
+    }
+
+    /// Chooses a type filter, or drops it when it is the chosen one.
+    fn filter(&mut self, kind: &'static str, tx: &mut Tx) {
+        self.kind = (self.kind != Some(kind)).then_some(kind);
+        self.search();
+        tx.scroll_to_y("list", 0.0);
     }
 
     fn delete(&mut self, tx: &mut Tx) {
@@ -317,47 +335,84 @@ fn dismiss(tx: &mut Tx) {
     tx.close_window();
 }
 
+/// A small clickable label inside a card or next to the search.
+fn chip(key: String, label: &str, ink: Color, fill: Color) -> El {
+    row()
+        .key(key)
+        .h(22.0)
+        .px(8.0)
+        .radius(6.0)
+        .center_y()
+        .fill(fill)
+        .child(text(label.to_owned()).font(type_::BODY.lh(18.0)).color(ink))
+}
+
 fn list_row(s: &Popup, n: usize) -> El {
-    let t = tok::theme(true);
+    let dark = s.dark.get();
+    let t = tok::theme(dark);
+    let accent = tok::accent(0, dark);
     let on = n == s.picked;
-    let ink = if on { Color::WHITE } else { t.text };
-    let faint = if on { Color::WHITE } else { t.text_secondary };
-    let mut line = row()
-        .key(s.row_key(n))
+    let mut card = row()
         .w_full()
-        .h(ROW)
+        .h(CARD)
         .px(12.0)
         .gap(10.0)
-        .radius(8.0)
+        .radius(10.0)
         .center_y()
-        .fill(if on { tok::accent(0, true).alpha(0.85) } else { Color::TRANSPARENT });
-    let (label, tag) = match s.list.offered.get(n) {
-        Some(group) => (group.clone(), Some("Group")),
+        .fill(if on { accent.alpha(0.22) } else { t.text.alpha(0.04) })
+        .border(1.0, if on { accent } else { t.separator });
+    let mut lines = col().grow(1.0).min_w(0.0).gap(4.0);
+    let mut meta = row().gap(8.0).center_y();
+    let mut buttons = row().gap(4.0).center_y();
+    match s.list.offered.get(n) {
+        Some(group) => {
+            lines = lines.child(text(group.clone()).font(type_::BODY).color(t.text).truncate());
+            meta = meta.child(text("Group").font(type_::BODY.lh(18.0)).color(t.text_secondary));
+        }
         None => {
             let index = n - s.list.offered.len();
             let entry = &s.list.entries[index];
             if let Some(Some(img)) = s.thumbs.get(index) {
-                line = line.child(el().size(48.0, 30.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
+                card = card.child(el().size(68.0, 44.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
             }
-            line = line.on_secondary_press(move |s: &mut Popup, _, _| {
+            card = card.on_secondary_press(move |s: &mut Popup, _, _| {
                 s.picked = n;
                 s.open_preview();
             });
-            (entry.label.clone(), entry.pinned.then_some("Pinned"))
+            lines = lines.child(text(entry.label.clone()).font(type_::BODY).color(t.text).truncate());
+            // The digit that pastes this card with Ctrl or Cmd.
+            if index < 9 {
+                meta = meta.child(chip(format!("digit-{}", entry.id), &(index + 1).to_string(), t.text_secondary, t.text.alpha(0.08)));
+            }
+            meta = meta.child(text(entry.time.clone()).font(type_::BODY.lh(18.0)).color(t.text_secondary));
+            let (pin, fill) = match entry.pinned {
+                true => ("Pinned", accent.alpha(0.25)),
+                false => ("Pin", Color::TRANSPARENT),
+            };
+            buttons = buttons
+                .child(chip(format!("pin-{}", entry.id), pin, t.text_secondary, fill).on_press_tx(
+                    move |s: &mut Popup, tx| {
+                        s.picked = n;
+                        s.pin(tx);
+                    },
+                ))
+                .child(chip(format!("delete-{}", entry.id), "\u{d7}", t.text_secondary, Color::TRANSPARENT).on_press_tx(
+                    move |s: &mut Popup, tx| {
+                        s.picked = n;
+                        s.delete(tx);
+                    },
+                ));
         }
-    };
-    line = line.child(text(label).font(type_::BODY).color(ink).grow(1.0));
-    if let Some(tag) = tag {
-        line = line.child(text(tag).font(type_::BODY).color(faint));
     }
-    line.on_press_tx(move |s: &mut Popup, tx| {
+    let card = card.child(lines.child(meta)).child(buttons).on_press_tx(move |s: &mut Popup, tx| {
         s.picked = n;
         s.activate(tx);
-    })
+    });
+    col().key(s.row_key(n)).w_full().h(ROW).child(card)
 }
 
-fn preview_view(shown: &Shown) -> El {
-    let t = tok::theme(true);
+fn preview_view(shown: &Shown, dark: bool) -> El {
+    let t = tok::theme(dark);
     let content = match &shown.content {
         Preview::Sealed => text("Encrypted entry: its content is not shown in the preview.")
             .font(type_::BODY)
@@ -394,8 +449,8 @@ fn preview_view(shown: &Shown) -> El {
         ))
 }
 
-fn confirm_view(question: &'static str) -> El {
-    let t = tok::theme(true);
+fn confirm_view(question: &'static str, dark: bool) -> El {
+    let t = tok::theme(dark);
     col()
         .key("confirm")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -409,8 +464,9 @@ fn confirm_view(question: &'static str) -> El {
         .child(text("Enter: delete \u{b7} Esc: cancel").font(type_::BODY).color(t.text_secondary))
 }
 
-fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
-    let t = tok::theme(true);
+fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
+    s.dark.set(cx.system_dark());
+    let t = tok::theme(s.dark.get());
     let placeholder = match &s.group {
         Some(group) => format!("Search in {group}\u{2026}"),
         None => "Search history, groups\u{2026}".to_owned(),
@@ -427,15 +483,29 @@ fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
             s.search();
             tx.scroll_to_y("list", 0.0);
         });
-    let mut header = row().h(HEADER).px(16.0).gap(10.0).center_y();
+    let accent = tok::accent(0, s.dark.get());
+    let mut header = row().h(HEADER).px(LIST_PADDING).gap(8.0).center_y();
     if let Some(group) = &s.group {
         header = header.child(
             text(format!("\u{2039} {group}"))
                 .key("breadcrumb")
                 .font(type_::BODY)
-                .color(tok::accent(0, true))
+                .color(accent)
                 .on_press_tx(Popup::leave_group),
         );
+    }
+    let search = row().h(38.0).grow(1.0).min_w(0.0).px(12.0).radius(10.0).center_y().border(1.0, t.separator);
+    header = header.child(search.child(field));
+    if s.group.is_none() {
+        for (label, kind) in KINDS {
+            let (ink, fill) = match s.kind == Some(kind) {
+                true => (t.text, accent.alpha(0.25)),
+                false => (t.text_secondary, t.text.alpha(0.06)),
+            };
+            header = header.child(
+                chip(format!("kind-{kind}"), label, ink, fill).on_press_tx(move |s: &mut Popup, tx| s.filter(kind, tx)),
+            );
+        }
     }
     let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
         s.list.len(),
@@ -454,14 +524,14 @@ fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
         .w_full()
         .h_full()
         .fill(t.card)
-        .child(header.child(field))
+        .child(header)
         .child(el().h(1.0).w_full().fill(t.separator))
         .child(list);
     if let Some(shown) = &s.preview {
-        root = root.child(preview_view(shown));
+        root = root.child(preview_view(shown, s.dark.get()));
     }
     if let Some((_, question)) = s.deleting {
-        root = root.child(confirm_view(question));
+        root = root.child(confirm_view(question, s.dark.get()));
     }
     root
 }
@@ -523,6 +593,8 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
             cache: None,
             query: TextEdit::new(""),
             group: None,
+            kind: None,
+            dark: Cell::new(true),
             picked: 0,
             preview: None,
             deleting: None,
@@ -707,6 +779,43 @@ mod tests {
             rt.frame(1.0);
             assert_eq!(first_row(&rt), Some(top));
         }
+
+        drop(rt);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn card_buttons_and_type_filters_work_with_the_mouse() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-cards-{}", std::process::id()));
+        let db = Arc::new(ClipboardDB::open(Some(&dir)).unwrap());
+        let alpha = db.insert_item("alpha".into(), None).unwrap();
+        let beta = db.insert_item("beta".into(), None).unwrap();
+        let mut rt = popup_app(dir.clone(), db.clone(), None).headless_runtime(SIZE, Env::new(true, 1.0));
+        rt.state.refresh();
+        rt.frame(0.0);
+        let click = |rt: &mut Runtime<Popup>, key: &str| {
+            rt.click(key);
+            rt.frame(1.0 / 60.0);
+        };
+
+        // Pinning the second card must not use it.
+        click(&mut rt, &format!("pin-{alpha}"));
+        assert_eq!(rt.state.list.entry(0).map(|e| (e.id, e.pinned)), Some((alpha, true)));
+        click(&mut rt, &format!("delete-{beta}"));
+        assert_eq!((rt.state.list.len(), db.get_history(None).unwrap().len()), (1, 1));
+        // A pinned entry still asks first.
+        click(&mut rt, &format!("delete-{alpha}"));
+        assert_eq!(rt.state.deleting, Some((alpha, "Delete this pinned entry?")));
+        plain(&mut rt, Key::Escape);
+
+        click(&mut rt, "kind-images");
+        assert_eq!((rt.state.kind, rt.state.list.len()), (Some("images"), 0));
+        click(&mut rt, "kind-images");
+        assert_eq!((rt.state.kind, rt.state.list.len()), (None, 1));
+        click(&mut rt, "kind-text");
+        rt.state.refresh();
+        assert_eq!(rt.state.kind, None);
 
         drop(rt);
         drop(db);
