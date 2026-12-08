@@ -13,6 +13,8 @@ pub struct Entry {
     pub image: Option<String>,
     pub preview: Preview,
     pub description: Option<String>,
+    /// What capture classified it as, which picks its icon.
+    pub category: Option<String>,
     pub pinned: bool,
     pub groups: Vec<String>,
     /// When it was last copied, in local time.
@@ -84,6 +86,7 @@ impl From<ClipboardItem> for Entry {
             image,
             preview,
             description,
+            category: item.category,
             pinned: item.is_permanent,
             groups: item.groups,
             time: when(&item.created_at, Local::now()),

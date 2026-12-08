@@ -681,6 +681,16 @@ fn list_row(s: &Popup, n: usize) -> El {
         None => {
             let index = n - s.list.offered.len();
             let entry = &s.list.entries[index];
+            let drawing = icons::of_category(entry.category.as_deref());
+            card = card.child(
+                row()
+                    .key(format!("type-{}", entry.id))
+                    .size(22.0, 22.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(p.overlay.alpha(0.05))
+                    .child(icon(drawing, 11.0).color(p.fg.alpha(0.35))),
+            );
             if let Some(Some(img)) = s.thumbs.get(index) {
                 card = card.child(el().size(68.0, 44.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
             }
@@ -1826,6 +1836,7 @@ mod tests {
         let (long, labelled) = (id_of(&db, "one\ntwo\nthree\nfour"), id_of(&db, "body text"));
         let shown = texts(&rt);
         assert!(shown.iter().any(|t| t == "My label") && shown.iter().any(|t| t == "body text"));
+        assert!(rt.find(&format!("type-{labelled}")).is_some());
         let height = |rt: &Runtime<Popup>, id: i64| rect(rt, &format!("content-{id}"))[3];
         let one_line = height(&rt, long);
         assert_eq!(height(&rt, labelled), one_line);

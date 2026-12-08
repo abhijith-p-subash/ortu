@@ -27,3 +27,36 @@ stroked!(FILES, r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 
 stroked!(SEARCH, r#"<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>"#);
 stroked!(FOLDER, r#"<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>"#);
 stroked!(EMPTY, r#"<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#);
+stroked!(URL, r#"<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>"#);
+stroked!(TERMINAL, r#"<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>"#);
+stroked!(GIT, r#"<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"#);
+stroked!(DATABASE, r#"<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>"#);
+stroked!(CODE, r#"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"#);
+stroked!(TAG, r#"<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>"#);
+
+/// The icon of an entry's category, matched as the app's popup does.
+pub fn of_category(category: Option<&str>) -> &'static Icon {
+    let Some(c) = category.map(str::to_lowercase) else { return &FILES };
+    let has = |words: &[&str]| words.iter().any(|w| c.contains(w));
+    match () {
+        _ if c.is_empty() => &FILES,
+        _ if c == "url" => &URL,
+        _ if has(&["docker", "shell", "terminal", "cloud"]) => &TERMINAL,
+        _ if has(&["git"]) => &GIT,
+        _ if has(&["database", "sql"]) => &DATABASE,
+        _ if has(&["code", "ci"]) => &CODE,
+        _ => &TAG,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_category_has_the_icon_the_app_uses() {
+        let name = |category| super::of_category(category).name;
+        assert_eq!(
+            [None, Some("URL"), Some("Docker"), Some("Git"), Some("SQL"), Some("Code"), Some("Work")].map(name),
+            ["FILES", "URL", "TERMINAL", "GIT", "DATABASE", "CODE", "TAG"]
+        );
+    }
+}
