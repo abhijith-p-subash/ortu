@@ -22,6 +22,7 @@ use ortu_core::db::ClipboardDB;
 use ortu_core::{crypto, paste};
 use rune::tok::{self, type_};
 use rune::Tray;
+use rune::{MacWindowOptions, QuitResponse};
 use rune::{
     App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Image, ImageCache, KeyEvent, ScrollSpec,
     SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
@@ -303,7 +304,6 @@ impl Popup {
 
     fn open(&mut self, tx: &mut Tx) {
         self.restart(tx);
-        // `open` also activates the app, which stays hidden after a paste on macOS.
         self.me.open();
     }
 }
@@ -312,9 +312,9 @@ const PREVIEW_BODY: &str = "preview-body";
 
 /// Closes the popup and gives the focus back to the application underneath.
 fn dismiss(tx: &mut Tx) {
+    // On macOS the popup is a non-activating panel: the application underneath
+    // never stops being the active one.
     tx.close_window();
-    #[cfg(target_os = "macos")]
-    paste::hide_application();
 }
 
 fn list_row(s: &Popup, n: usize) -> El {
@@ -571,11 +571,17 @@ fn main() {
             s.tray = tray::start(s.me.clone(), s.paused.load(Ordering::Relaxed));
             listen(s.me.clone());
         };
-        let app = popup_app(data_dir, db, Some(setup));
+        // An exit with no line before it was not a quit the application saw.
+        let app = popup_app(data_dir, db, Some(setup))
+            .on_quit_request_with_reason(|_, reason, _| {
+                eprintln!("quit requested: {reason:?}");
+                QuitResponse::Quit
+            })
+            .on_quit(|_, _| eprintln!("quit"));
         // On Linux the compositor binds the key and runs `--show`.
         #[cfg(target_os = "macos")]
         let app = app.global_shortcut("cmd+ctrl+v", |s, tx| s.open(tx));
-        let options = WindowOptions {
+        let window = WindowOptions {
             borderless: true,
             resizable: false,
             // A fixed size makes niri float the window without a window rule.
@@ -583,7 +589,15 @@ fn main() {
             max_size: Some(SIZE),
             ..Default::default()
         };
-        let windows: Vec<rune::AnyWindowSpec> = vec![WindowSpec::from_app("popup", app).options(options).into()];
+        // On macOS the panel starts hidden and opens on the active Space,
+        // full-screen ones included.
+        let options = if cfg!(target_os = "macos") {
+            WindowOptions::launcher_panel()
+        } else {
+            window.macos(MacWindowOptions::default())
+        };
+        let windows: Vec<rune::AnyWindowSpec> =
+            vec![WindowSpec::from_app("popup", app).configured_options(options).into()];
         windows
     });
 }
