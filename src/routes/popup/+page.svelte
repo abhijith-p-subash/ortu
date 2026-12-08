@@ -143,6 +143,16 @@
     }
   }
 
+  async function copyOnly(item: ClipboardItem) {
+    try {
+      hoverPreview = null;
+      await invoke("copy_item_to_clipboard", { id: item.id });
+      await invoke("close_window", { label: "popup" });
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function addToGroup(itemId: number, groupName: string) {
     await invoke("add_to_group", { itemId, groupName });
     showGroupSelector = null;
@@ -200,6 +210,16 @@
     }
 
     const catsShown = currentCategory ? 0 : filteredCategories.length;
+    // Copy without pasting. Text selected in an input keeps the native copy.
+    if (e.key === "c" && (e.metaKey || e.ctrlKey) && showGroupSelector === null) {
+      const input = e.target instanceof HTMLInputElement ? e.target : null;
+      if (input && input.selectionStart !== input.selectionEnd) return;
+      e.preventDefault();
+      const item = history[selectedIndex - catsShown];
+      if (item) copyOnly(item);
+      return;
+    }
+
     const jump = showGroupSelector === null
       ? jumpTarget(e.key, selectedIndex, history.length + catsShown, pageSize(container))
       : null;
@@ -663,6 +683,10 @@
       <span class="text-[9px] text-fg/35 flex items-center gap-1">
         <kbd class="kbd px-1 py-0.5 text-[8px]">↵</kbd>
         paste
+      </span>
+      <span class="text-[9px] text-fg/35 flex items-center gap-1">
+        <kbd class="kbd px-1 py-0.5 text-[8px]">{currentPlatform === "macos" ? "⌘C" : "ctrl+c"}</kbd>
+        copy
       </span>
       <span class="text-[9px] text-fg/35 flex items-center gap-1">
         <kbd class="kbd px-1 py-0.5 text-[8px]">esc</kbd>
