@@ -14,6 +14,10 @@ base64 = "0.22"
 aes-gcm = "0.10"
 getrandom = "0.2"
 sha2 = "0.10"
+# x11rb instead of the default libxdo backend: libxdo's soname differs between
+# distros, so linking it would tie the Linux build to the build machine.
+enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
+log = "0.4"
 # wayland-data-control lets the listener read the clipboard on Wayland without
 # a focused window (Linux only; no effect elsewhere).
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }

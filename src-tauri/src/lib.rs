@@ -6,7 +6,6 @@ mod crypto;
 mod db;
 
 use db::ClipboardDB;
-use ortu_core::files::write_clipboard_file_paths;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;

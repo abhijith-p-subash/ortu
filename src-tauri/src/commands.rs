@@ -1,4 +1,5 @@
 use crate::db::{ClipboardDB, ClipboardItem, Snippet};
+use ortu_core::paste::{self, put_text_on_clipboard};
 #[cfg(target_os = "macos")]
 use crate::PopupPasteTarget;
 use crate::PasteStack;
@@ -316,138 +317,7 @@ pub fn transform_content(content: String, transform: String) -> Result<String, S
 #[tauri::command]
 pub async fn paste_item(app: AppHandle) -> Result<(), String> {
     tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-    send_paste_shortcut(&app)
-}
-
-/// Force-releases every modifier key. When a synthetic copy/paste is triggered
-/// by a *global hotkey*, the user is usually still physically holding that
-/// hotkey's modifiers (e.g. Alt+Shift from Alt+Shift+V). Without this, the
-/// injected Cmd/Ctrl+V would land as Cmd+Alt+Shift+V and do nothing. Releasing
-/// the keys first clears the OS modifier state so the clean combo registers.
-fn release_held_modifiers(enigo: &mut enigo::Enigo) {
-    use enigo::{Direction, Key, Keyboard};
-    let _ = enigo.key(Key::Shift, Direction::Release);
-    let _ = enigo.key(Key::Alt, Direction::Release);
-    let _ = enigo.key(Key::Control, Direction::Release);
-    let _ = enigo.key(Key::Meta, Direction::Release);
-}
-
-/// Wayland compositors do not accept X11 synthetic input, so `enigo` cannot
-/// reach native Wayland windows there. `wtype` goes through the compositor's
-/// virtual-keyboard protocol instead.
-#[cfg(target_os = "linux")]
-fn is_wayland_session() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-}
-
-#[cfg(target_os = "linux")]
-fn wtype_args<'a>(modifier: &'a str, key: &'a str) -> [&'a str; 6] {
-    ["-M", modifier, "-k", key, "-m", modifier]
-}
-
-#[cfg(target_os = "linux")]
-fn send_with_wtype(modifier: &str, key: &str) -> Result<(), String> {
-    let status = std::process::Command::new("wtype")
-        .args(wtype_args(modifier, key))
-        .status()
-        .map_err(|e| format!("Could not run wtype (is it installed?): {e}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("wtype failed ({status})"))
-    }
-}
-
-/// Terminals paste the PRIMARY selection on Shift+Insert while other apps paste
-/// the clipboard, so the text has to be in both. Returns false when the clipboard
-/// holds no text (e.g. an image) or PRIMARY could not be written.
-#[cfg(target_os = "linux")]
-fn mirror_clipboard_to_primary() -> bool {
-    use arboard::{Clipboard, LinuxClipboardKind, SetExtLinux};
-
-    let Ok(mut clipboard) = Clipboard::new() else {
-        return false;
-    };
-    match clipboard.get_text() {
-        Ok(text) => clipboard
-            .set()
-            .clipboard(LinuxClipboardKind::Primary)
-            .text(text)
-            .is_ok(),
-        Err(_) => false,
-    }
-}
-
-/// Shift+Insert reaches terminals and GUI apps alike. Without text in PRIMARY a
-/// terminal would paste something stale, so fall back to Ctrl+V.
-#[cfg(target_os = "linux")]
-fn linux_paste_chord(text_in_primary: bool, setting: Option<&str>) -> (&'static str, &'static str) {
-    // `linux_paste_shortcut`: Shift+Insert unless the user asked for Ctrl+V.
-    if text_in_primary && setting != Some("ctrl-v") {
-        ("shift", "Insert")
-    } else {
-        ("ctrl", "v")
-    }
-}
-
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-fn send_paste_shortcut(app: &AppHandle) -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-
-    #[cfg(target_os = "macos")]
-    ensure_macos_accessibility_permission()?;
-
-    log::info!("Sending paste shortcut");
-
-    #[cfg(target_os = "linux")]
-    let (modifier, key) = {
-        let setting = app
-            .state::<ClipboardDB>()
-            .get_setting("linux_paste_shortcut")
-            .map_err(|e| e.to_string())?;
-        linux_paste_chord(mirror_clipboard_to_primary(), setting.as_deref())
-    };
-
-    #[cfg(target_os = "linux")]
-    if is_wayland_session() {
-        return send_with_wtype(modifier, key);
-    }
-
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-
-    release_held_modifiers(&mut enigo);
-    std::thread::sleep(std::time::Duration::from_millis(40));
-
-    #[cfg(target_os = "macos")]
-    {
-        let _ = enigo.key(Key::Meta, Direction::Press);
-        // Use the fixed macOS virtual keycode for "V" to avoid layout lookup
-        // on a Tokio worker thread, which can trap in release builds.
-        let _ = enigo.key(Key::Other(9), Direction::Click);
-        let _ = enigo.key(Key::Meta, Direction::Release);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-        let _ = enigo.key(Key::Control, Direction::Release);
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let (modifier, key) = if modifier == "shift" {
-            (Key::Shift, Key::Insert)
-        } else {
-            (Key::Control, Key::Unicode(key.chars().next().unwrap_or('v')))
-        };
-        let _ = enigo.key(modifier, Direction::Press);
-        let _ = enigo.key(key, Direction::Click);
-        let _ = enigo.key(modifier, Direction::Release);
-    }
-
-    Ok(())
+    send_paste(&app)
 }
 
 /// Sends the OS "copy" shortcut (Cmd+C on macOS, Ctrl+C elsewhere) to the
@@ -461,13 +331,13 @@ fn send_copy_shortcut() -> Result<(), String> {
     log::info!("Sending copy shortcut");
 
     #[cfg(target_os = "linux")]
-    if is_wayland_session() {
-        return send_with_wtype("ctrl", "c");
+    if paste::is_wayland_session() {
+        return paste::send_with_wtype("ctrl", "c");
     }
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
 
-    release_held_modifiers(&mut enigo);
+    paste::release_held_modifiers(&mut enigo);
     std::thread::sleep(std::time::Duration::from_millis(40));
 
     #[cfg(target_os = "macos")]
@@ -648,47 +518,8 @@ pub fn open_macos_accessibility_settings() -> Result<(), String> {
 
 #[tauri::command]
 pub fn copy_item_to_clipboard(app: AppHandle, id: i64) -> Result<(), String> {
-    use arboard::Clipboard;
-
     let db = app.state::<ClipboardDB>();
-    let (content_type, raw_content) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-
-    match content_type.as_str() {
-        "image" => {
-            // raw_content is the blob hash; decode the stored PNG back to RGBA.
-            let png = db.get_blob(&raw_content).map_err(|e| e.to_string())?;
-            let rgba = image::load_from_memory(&png)
-                .map_err(|e| e.to_string())?
-                .to_rgba8();
-            let (width, height) = rgba.dimensions();
-            let data = arboard::ImageData {
-                width: width as usize,
-                height: height as usize,
-                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-            };
-            let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-            clipboard.set_image(data).map_err(|e| e.to_string())?;
-        }
-        "files" => {
-            // raw_content is a JSON array of file paths; restore them as file
-            // URLs so paste targets receive the actual files.
-            let paths: Vec<String> =
-                serde_json::from_str(&raw_content).map_err(|e| e.to_string())?;
-            if !crate::write_clipboard_file_paths(&paths) {
-                // Fallback (non-macOS or failure): copy the paths as text.
-                let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-                clipboard.set_text(paths.join("\n")).map_err(|e| e.to_string())?;
-            }
-        }
-        _ => {
-            // Sensitive items are stored encrypted; decrypt before copying.
-            let secret = crate::crypto::is_encrypted(&raw_content);
-            let text = resolve_plaintext(&app, &raw_content)?;
-            put_text_on_clipboard(text, secret)?;
-        }
-    }
-
-    Ok(())
+    paste::copy_item(&db, id, || crate::crypto::get_or_create_key(&app))
 }
 
 /// Puts arbitrary text on the system clipboard (used by the snippet "use" flow).
@@ -699,39 +530,16 @@ pub fn set_clipboard_text(text: String) -> Result<(), String> {
     clipboard.set_text(text).map_err(|e| e.to_string())
 }
 
-/// Puts text on the clipboard. A secret is flagged so clipboard histories,
-/// Ortu's own included, leave it out.
-fn put_text_on_clipboard(text: String, secret: bool) -> Result<(), String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    if !secret {
-        return clipboard.set_text(text).map_err(|e| e.to_string());
-    }
-
-    crate::clipboard::remember_own_secret(&text);
-    let set = clipboard.set();
-    #[cfg(target_os = "linux")]
-    let set = arboard::SetExtLinux::exclude_from_history(set);
+fn send_paste(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let set = arboard::SetExtApple::exclude_from_history(set);
-    #[cfg(target_os = "windows")]
-    let set = {
-        use arboard::SetExtWindows;
-        set.exclude_from_monitoring()
-            .exclude_from_history()
-            .exclude_from_cloud()
-    };
-    set.text(text).map_err(|e| e.to_string())
+    ensure_macos_accessibility_permission()?;
+    paste::send_paste_shortcut(&app.state::<ClipboardDB>())
 }
 
 /// Returns the plaintext for stored content, decrypting it if it's a sensitive
 /// (encrypted) item.
 fn resolve_plaintext(app: &AppHandle, raw: &str) -> Result<String, String> {
-    if crate::crypto::is_encrypted(raw) {
-        let key = crate::crypto::get_or_create_key(app)?;
-        crate::crypto::decrypt(&key, raw)
-    } else {
-        Ok(raw.to_string())
-    }
+    paste::plaintext(raw, || crate::crypto::get_or_create_key(app))
 }
 
 /// Copies a text item to the clipboard after applying a transform
@@ -1013,7 +821,7 @@ pub async fn paste_next_from_stack(app: AppHandle) -> Result<bool, String> {
     copy_item_to_clipboard(app.clone(), id)?;
     let _ = app.emit("stack-updated", ());
     tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    send_paste_shortcut(&app)?;
+    send_paste(&app)?;
     Ok(true)
 }
 
@@ -1076,7 +884,7 @@ pub fn get_file_thumbnail(path: String) -> Result<String, String> {
 pub async fn copy_item_and_paste(app: AppHandle, id: i64) -> Result<(), String> {
     copy_item_to_clipboard(app.clone(), id)?;
     tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    send_paste_shortcut(&app)
+    send_paste(&app)
 }
 
 /// `paste_on_select` setting: on unless explicitly turned off.
@@ -1111,13 +919,13 @@ pub async fn copy_item_and_paste_from_popup(app: AppHandle, id: i64) -> Result<(
             .and_then(|s| s.0.lock().ok().and_then(|g| g.clone()));
         log::info!("Stored popup target bundle: {:?}", target_bundle);
         focus_popup_target_macos(target_bundle.as_deref()).await?;
-        return send_paste_shortcut(&app);
+        return send_paste(&app);
     }
 
     #[cfg(not(target_os = "macos"))]
     {
         tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-        return send_paste_shortcut(&app);
+        return send_paste(&app);
     }
 }
 
@@ -1192,28 +1000,6 @@ mod snippet_tests {
         let uuid = out.split("id=").nth(1).unwrap().split(' ').next().unwrap();
         assert_eq!(uuid.len(), 36, "uuid len: {uuid}");
         assert_eq!(uuid.as_bytes()[14], b'4', "uuid v4: {uuid}");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn wtype_args_hold_the_modifier_around_the_key() {
-        assert_eq!(super::wtype_args("ctrl", "c"), ["-M", "ctrl", "-k", "c", "-m", "ctrl"]);
-        assert_eq!(
-            super::wtype_args("shift", "Insert"),
-            ["-M", "shift", "-k", "Insert", "-m", "shift"]
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_pastes_text_with_shift_insert_and_the_rest_with_ctrl_v() {
-        assert_eq!(super::linux_paste_chord(true, None), ("shift", "Insert"));
-        assert_eq!(super::linux_paste_chord(false, None), ("ctrl", "v"));
-        assert_eq!(super::linux_paste_chord(true, Some("ctrl-v")), ("ctrl", "v"));
-        assert_eq!(
-            super::linux_paste_chord(true, Some("shift-insert")),
-            ("shift", "Insert")
-        );
     }
 
     #[test]

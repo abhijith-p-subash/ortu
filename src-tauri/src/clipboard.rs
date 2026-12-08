@@ -1,6 +1,5 @@
 //! Capture lives in `ortu-core`; this connects it to the Tauri app.
 
-pub use ortu_core::clipboard::remember_own_secret;
 use ortu_core::clipboard::CaptureHost;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
