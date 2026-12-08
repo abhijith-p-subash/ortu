@@ -680,9 +680,11 @@ pub async fn copy_selection_to_stack(app: AppHandle) -> Result<bool, String> {
     // It waits for the foreground app, so keep it off the async workers.
     let handle = app.clone();
     let copied = tauri::async_runtime::spawn_blocking(move || {
-        paste::copy_selection(&handle.state::<ClipboardDB>(), |text| {
-            crate::clipboard::is_protected(&handle, text)
-        })
+        paste::copy_selection(
+            &handle.state::<ClipboardDB>(),
+            |text| crate::clipboard::is_protected(&handle, text),
+            || crate::crypto::get_or_create_key(&handle),
+        )
     })
     .await
     .map_err(|e| e.to_string())??;

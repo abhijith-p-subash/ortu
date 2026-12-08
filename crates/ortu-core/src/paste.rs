@@ -1,6 +1,6 @@
 //! Putting history entries back on the clipboard and pasting them.
 
-use crate::clipboard::{pasteboard_types, remember_own_secret, skips_clip};
+use crate::clipboard::{mask_secret, pasteboard_types, remember_own_secret, skips_clip};
 use crate::crypto;
 use crate::db::ClipboardDB;
 use arboard::Clipboard;
@@ -281,6 +281,7 @@ pub fn send_copy_shortcut() -> Result<(), String> {
 pub fn copy_selection(
     db: &ClipboardDB,
     protected: impl FnOnce(&str) -> bool,
+    key: impl FnOnce() -> Result<[u8; 32], String>,
 ) -> Result<Option<i64>, String> {
     send_copy_shortcut()?;
     // Give the foreground app time to write the selection to the clipboard.
@@ -290,7 +291,7 @@ pub fn copy_selection(
         let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
         clipboard.get_text().map_err(|e| e.to_string())
     };
-    record_selection(db, &pasteboard_types(), read, protected)
+    record_selection(db, &pasteboard_types(), read, protected, key)
 }
 
 fn record_selection(
@@ -298,6 +299,7 @@ fn record_selection(
     types: &[String],
     read: impl FnOnce() -> Result<String, String>,
     protected: impl FnOnce(&str) -> bool,
+    key: impl FnOnce() -> Result<[u8; 32], String>,
 ) -> Result<Option<i64>, String> {
     let paused = db.get_setting("capture_paused").map_err(|e| e.to_string())?;
     if paused.as_deref() == Some("1") || skips_clip(Some(db), types) {
@@ -308,6 +310,16 @@ fn record_selection(
     if text.trim().is_empty() || protected(text.trim()) {
         return Ok(None);
     }
+    // Never in clear when the user asked for secrets to be masked. A key
+    // failure stores nothing here rather than the secret.
+    if let Some((groups, encrypted)) = mask_secret(db, text.trim(), key)? {
+        let id = db
+            .insert_auto_grouped_content("text", encrypted, groups, true)
+            .map_err(|e| e.to_string())?;
+        // The capture loop will see the same text: it must not record it again.
+        remember_own_secret(text.trim());
+        return Ok(Some(id));
+    }
     // Insert (de-duplicating) so the entry has a stable history id. The
     // capture loop will also see this content and enrich it with groups.
     db.insert_item(text, None).map(Some).map_err(|e| e.to_string())
@@ -315,13 +327,17 @@ fn record_selection(
 
 #[cfg(test)]
 mod tests {
+    fn no_key() -> Result<[u8; 32], String> {
+        Err("no key was expected".to_string())
+    }
+
     #[test]
     fn a_copied_selection_is_recorded_unless_empty_or_protected() {
         let dir = std::env::temp_dir().join(format!("ortu-selection-{}", std::process::id()));
         let db = crate::db::ClipboardDB::open(Some(&dir)).unwrap();
         let protected = |text: &str| text == "hunter2";
         let record = |text: &str| {
-            super::record_selection(&db, &[], || Ok(text.to_string()), protected).unwrap()
+            super::record_selection(&db, &[], || Ok(text.to_string()), protected, no_key).unwrap()
         };
 
         assert_eq!((record("  \n"), record(" hunter2\n")), (None, None));
@@ -339,11 +355,31 @@ mod tests {
         let types = ["x-kde-passwordManagerHint".to_string()];
         let unread = || -> Result<String, String> { panic!("a private clipboard was read") };
 
-        assert_eq!(super::record_selection(&db, &types, unread, |_| false), Ok(None));
+        assert_eq!(super::record_selection(&db, &types, unread, |_| false, no_key), Ok(None));
         assert!(db.get_history(None).unwrap().is_empty());
         db.set_setting("skip_concealed_clips", "0").unwrap();
         let read = || Ok("hunter2".to_string());
-        assert!(super::record_selection(&db, &types, read, |_| false).unwrap().is_some());
+        assert!(super::record_selection(&db, &types, read, |_| false, no_key).unwrap().is_some());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_detected_secret_is_stacked_encrypted_when_auto_mask_is_on() {
+        let dir = std::env::temp_dir().join(format!("ortu-masked-{}", std::process::id()));
+        let db = crate::db::ClipboardDB::open(Some(&dir)).unwrap();
+        db.set_setting("auto_mask_secrets", "1").unwrap();
+        // Not a real key.
+        let secret = "sk-test-0000000000000000000000000000000000000000";
+        let read = || Ok(format!("{secret}\n"));
+
+        let id = super::record_selection(&db, &[], read, |_| false, || Ok([7; 32])).unwrap().unwrap();
+        let stored = db.get_history(None).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].id == id && stored[0].is_sensitive);
+        let (_, raw) = db.get_item_payload(id).unwrap();
+        assert!(crate::crypto::is_encrypted(&raw));
+        assert_eq!(crate::crypto::decrypt(&[7; 32], &raw).unwrap(), secret);
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -355,7 +391,7 @@ mod tests {
         db.set_setting("capture_paused", "1").unwrap();
         let unread = || -> Result<String, String> { panic!("read while paused") };
 
-        assert_eq!(super::record_selection(&db, &[], unread, |_| false), Ok(None));
+        assert_eq!(super::record_selection(&db, &[], unread, |_| false, no_key), Ok(None));
         assert!(db.get_history(None).unwrap().is_empty());
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();

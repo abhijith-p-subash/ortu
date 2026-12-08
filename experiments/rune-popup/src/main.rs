@@ -285,7 +285,8 @@ impl Popup {
         let me = self.me.clone();
         in_turn(move || {
             let protected = |text: &str| ortu_core::clipboard::is_protected(&host, text);
-            match paste::copy_selection(&host.db, protected) {
+            let key = || ortu_core::crypto::get_or_create_key(&host.data_dir);
+            match paste::copy_selection(&host.db, protected, key) {
                 Ok(Some(id)) => me.update(move |s, _| {
                     s.push_stack(id);
                     s.reload();
