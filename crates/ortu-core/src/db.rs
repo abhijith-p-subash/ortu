@@ -1053,6 +1053,43 @@ impl ClipboardDB {
         Ok(())
     }
 
+    /// Files an entry into a group, encrypting it at once if the group is secure.
+    pub fn add_to_group_and_seal(
+        &self,
+        item_id: i64,
+        group: &str,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<(), String> {
+        self.check_fits_group(item_id, group)?;
+        self.add_to_group(item_id, group.to_string())
+            .map_err(|e| e.to_string())?;
+        self.seal_secure_groups(key)
+    }
+
+    /// Images and files cannot be encrypted, so secure groups only take text.
+    pub fn check_fits_group(&self, item_id: i64, group: &str) -> std::result::Result<(), String> {
+        let secure = self.secure_groups().map_err(|e| e.to_string())?;
+        if !secure.iter().any(|name| name == group) {
+            return Ok(());
+        }
+        match self.get_item_payload(item_id).map_err(|e| e.to_string())?.0.as_str() {
+            "text" => Ok(()),
+            _ => Err("Only text can go into a secure group".to_string()),
+        }
+    }
+
+    /// Encrypts whatever has just landed in a secure group. `key` is only asked
+    /// for when there is a secure group.
+    pub fn seal_secure_groups(
+        &self,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<(), String> {
+        if self.secure_groups().map_err(|e| e.to_string())?.is_empty() {
+            return Ok(());
+        }
+        self.seal_secure_items(&key()?).map_err(|e| e.to_string())
+    }
+
     pub fn remove_from_group(&self, item_id: i64, group_name: String) -> Result<()> {
         let mut conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = conn.transaction()?;
@@ -1847,6 +1884,42 @@ impl ClipboardDB {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filing_into_a_secure_group_encrypts_the_entry_at_once() {
+        let (dir, db) = on_disk("group-seal");
+        let secret = db.insert_item("hunter2".into(), None).unwrap();
+        let plain = db.insert_item("note".into(), None).unwrap();
+        db.create_group("Work".into()).unwrap();
+        // Without secure groups the key is never asked for.
+        db.add_to_group_and_seal(plain, "Work", || panic!("no key needed")).unwrap();
+        db.create_group("Vault".into()).unwrap();
+        db.set_group_secure("Vault", true).unwrap();
+
+        db.add_to_group_and_seal(secret, "Vault", || Ok([7; 32])).unwrap();
+
+        assert!(db.in_secure_group(secret).unwrap());
+        assert!(crate::crypto::is_encrypted(&db.get_item_payload(secret).unwrap().1));
+        assert_eq!(db.get_item_payload(plain).unwrap().1, "note");
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_secure_group_refuses_images_and_files() {
+        let (dir, db) = on_disk("group-refuse");
+        db.insert_image("hash", b"png", b"thumb").unwrap();
+        let image = db.get_history(None).unwrap()[0].id;
+        db.create_group("Vault".into()).unwrap();
+        db.set_group_secure("Vault", true).unwrap();
+
+        let refused = db.add_to_group_and_seal(image, "Vault", || Ok([7; 32]));
+
+        assert_eq!(refused, Err("Only text can go into a secure group".to_string()));
+        assert!(!db.in_secure_group(image).unwrap());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A database on disk, and whether any of its files still holds `needle`.
     fn on_disk(name: &str) -> (std::path::PathBuf, ClipboardDB) {
         let dir = std::env::temp_dir().join(format!("ortu-{name}-{}", std::process::id()));

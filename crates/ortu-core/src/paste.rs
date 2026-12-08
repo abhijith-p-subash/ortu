@@ -238,8 +238,92 @@ pub fn send_paste_shortcut(db: &ClipboardDB) -> Result<(), String> {
     Ok(())
 }
 
+/// Sends the OS "copy" shortcut (Cmd+C on macOS, Ctrl+C elsewhere) to the
+/// frontmost app, so its current selection lands on the system clipboard. On
+/// macOS the caller checks the Accessibility permission first.
+pub fn send_copy_shortcut() -> Result<(), String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+
+    log::info!("Sending copy shortcut");
+
+    #[cfg(target_os = "linux")]
+    if is_wayland_session() {
+        return send_with_wtype("ctrl", "c");
+    }
+
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+
+    release_held_modifiers(&mut enigo);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = enigo.key(Key::Meta, Direction::Press);
+        // Fixed macOS virtual keycode for "C" (8) — avoids layout lookup on a
+        // worker thread, matching the paste path's use of keycode 9 for "V".
+        let _ = enigo.key(Key::Other(8), Direction::Click);
+        let _ = enigo.key(Key::Meta, Direction::Release);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enigo.key(Key::Control, Direction::Press);
+        let _ = enigo.key(Key::Unicode('c'), Direction::Click);
+        let _ = enigo.key(Key::Control, Direction::Release);
+    }
+
+    Ok(())
+}
+
+/// Copies the selection of the frontmost app and records it, returning its
+/// history id, or `None` when nothing usable was copied. Blocks while the app
+/// answers.
+pub fn copy_selection(
+    db: &ClipboardDB,
+    protected: impl FnOnce(&str) -> bool,
+) -> Result<Option<i64>, String> {
+    send_copy_shortcut()?;
+    // Give the foreground app time to write the selection to the clipboard.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    let text = {
+        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+        clipboard.get_text().map_err(|e| e.to_string())?
+    };
+    record_selection(db, text, protected)
+}
+
+fn record_selection(
+    db: &ClipboardDB,
+    text: String,
+    protected: impl FnOnce(&str) -> bool,
+) -> Result<Option<i64>, String> {
+    // Nothing may have been selected, leaving a secret on the clipboard.
+    if text.trim().is_empty() || protected(text.trim()) {
+        return Ok(None);
+    }
+    // Insert (de-duplicating) so the entry has a stable history id. The
+    // capture loop will also see this content and enrich it with groups.
+    db.insert_item(text, None).map(Some).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_copied_selection_is_recorded_unless_empty_or_protected() {
+        let dir = std::env::temp_dir().join(format!("ortu-selection-{}", std::process::id()));
+        let db = crate::db::ClipboardDB::open(Some(&dir)).unwrap();
+        let protected = |text: &str| text == "hunter2";
+        let record = |text: &str| super::record_selection(&db, text.to_string(), protected).unwrap();
+
+        assert_eq!((record("  \n"), record(" hunter2\n")), (None, None));
+        assert!(db.get_history(None).unwrap().is_empty());
+        let id = record("picked text").unwrap();
+        assert_eq!(db.get_item_payload(id).unwrap().1, "picked text");
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn wtype_args_hold_the_modifier_around_the_key() {

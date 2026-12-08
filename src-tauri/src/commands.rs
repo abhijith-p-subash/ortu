@@ -72,40 +72,21 @@ pub fn toggle_permanent(app: AppHandle, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn set_category(app: AppHandle, id: i64, category: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    check_fits_group(&db, id, &category)?;
+    db.check_fits_group(id, &category)?;
     db.set_category(id, category).map_err(|e| e.to_string())?;
     seal_secure_groups(&app)
 }
 
 #[tauri::command]
 pub fn add_to_group(app: AppHandle, item_id: i64, group_name: String) -> Result<(), String> {
-    let db = app.state::<ClipboardDB>();
-    check_fits_group(&db, item_id, &group_name)?;
-    db.add_to_group(item_id, group_name)
-        .map_err(|e| e.to_string())?;
-    seal_secure_groups(&app)
-}
-
-/// Images and files cannot be encrypted, so secure groups only take text.
-fn check_fits_group(db: &ClipboardDB, item_id: i64, group: &str) -> Result<(), String> {
-    let secure = db.secure_groups().map_err(|e| e.to_string())?;
-    if !secure.iter().any(|name| name == group) {
-        return Ok(());
-    }
-    match db.get_item_payload(item_id).map_err(|e| e.to_string())?.0.as_str() {
-        "text" => Ok(()),
-        _ => Err("Only text can go into a secure group".to_string()),
-    }
+    app.state::<ClipboardDB>()
+        .add_to_group_and_seal(item_id, &group_name, || crate::crypto::get_or_create_key(&app))
 }
 
 /// Encrypts whatever has just landed in a secure group.
 pub fn seal_secure_groups(app: &AppHandle) -> Result<(), String> {
-    let db = app.state::<ClipboardDB>();
-    if db.secure_groups().map_err(|e| e.to_string())?.is_empty() {
-        return Ok(());
-    }
-    let key = crate::crypto::get_or_create_key(app)?;
-    db.seal_secure_items(&key).map_err(|e| e.to_string())
+    app.state::<ClipboardDB>()
+        .seal_secure_groups(|| crate::crypto::get_or_create_key(app))
 }
 
 #[tauri::command]
@@ -318,45 +299,6 @@ pub fn transform_content(content: String, transform: String) -> Result<String, S
 pub async fn paste_item(app: AppHandle) -> Result<(), String> {
     tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
     send_paste(&app)
-}
-
-/// Sends the OS "copy" shortcut (Cmd+C on macOS, Ctrl+C elsewhere) to the
-/// frontmost app, so its current selection lands on the system clipboard.
-fn send_copy_shortcut() -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-
-    #[cfg(target_os = "macos")]
-    ensure_macos_accessibility_permission()?;
-
-    log::info!("Sending copy shortcut");
-
-    #[cfg(target_os = "linux")]
-    if paste::is_wayland_session() {
-        return paste::send_with_wtype("ctrl", "c");
-    }
-
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-
-    paste::release_held_modifiers(&mut enigo);
-    std::thread::sleep(std::time::Duration::from_millis(40));
-
-    #[cfg(target_os = "macos")]
-    {
-        let _ = enigo.key(Key::Meta, Direction::Press);
-        // Fixed macOS virtual keycode for "C" (8) — avoids layout lookup on a
-        // worker thread, matching the paste path's use of keycode 9 for "V".
-        let _ = enigo.key(Key::Other(8), Direction::Click);
-        let _ = enigo.key(Key::Meta, Direction::Release);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::Unicode('c'), Direction::Click);
-        let _ = enigo.key(Key::Control, Direction::Release);
-    }
-
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -732,25 +674,21 @@ pub fn stack_add(app: AppHandle, id: i64) -> Result<(), String> {
 /// onto the paste stack. Returns false when nothing usable was copied.
 #[tauri::command]
 pub async fn copy_selection_to_stack(app: AppHandle) -> Result<bool, String> {
-    use arboard::Clipboard;
+    #[cfg(target_os = "macos")]
+    ensure_macos_accessibility_permission()?;
 
-    send_copy_shortcut()?;
-    // Give the foreground app time to write the selection to the clipboard.
-    tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-
-    let text = {
-        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-        clipboard.get_text().map_err(|e| e.to_string())?
-    };
-    // Nothing may have been selected, leaving a secret on the clipboard.
-    if text.trim().is_empty() || crate::clipboard::is_protected(&app, text.trim()) {
+    // It waits for the foreground app, so keep it off the async workers.
+    let handle = app.clone();
+    let copied = tauri::async_runtime::spawn_blocking(move || {
+        paste::copy_selection(&handle.state::<ClipboardDB>(), |text| {
+            crate::clipboard::is_protected(&handle, text)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let Some(id) = copied else {
         return Ok(false);
-    }
-
-    // Insert (de-duplicating) so the queued item has a stable history id. The
-    // background listener will also see this content and enrich it with groups.
-    let db = app.state::<ClipboardDB>();
-    let id = db.insert_item(text, None).map_err(|e| e.to_string())?;
+    };
 
     {
         let stack = app.state::<PasteStack>();

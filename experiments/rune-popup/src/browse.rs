@@ -6,12 +6,13 @@ use rune::{Key, KeyEvent};
 
 use crate::entry::Entry;
 
-/// What is in front: the list, the full preview or the delete confirmation.
+/// What is in front: the list, the full preview, the delete confirmation or the group picker.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
     List,
     Preview,
     Confirm,
+    Picker,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,13 @@ pub enum Action {
     Confirm,
     Cancel,
     Pin,
+    /// Add the selected entry to the paste stack.
+    Stack,
+    ResetSize,
+    PickMove(Move),
+    /// Add the entry to the highlighted group.
+    Pick,
+    ClosePicker,
     LeaveGroup,
     Close,
     /// Taken, with nothing to do.
@@ -81,7 +89,18 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
             _ => None,
         },
     };
+    if chord == Some('0') {
+        return Some(Action::ResetSize);
+    }
     match cx.mode {
+        // The rest is typed into the picker's field.
+        Mode::Picker => match (&ev.key, to) {
+            (Key::Escape, _) => Some(Action::ClosePicker),
+            (Key::Enter, _) if cx.repeat => Some(Action::Ignore),
+            (Key::Enter, _) => Some(Action::Pick),
+            (_, Some(to @ (Move::Up | Move::Down))) => Some(Action::PickMove(to)),
+            _ => None,
+        },
         Mode::Confirm => Some(match ev.key {
             Key::Enter if !cx.repeat => Action::Confirm,
             Key::Escape => Action::Cancel,
@@ -109,6 +128,7 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
                     'c' if !cx.selection => Some(Action::Copy),
                     'l' => Some(Action::Preview),
                     'p' => Some(Action::Pin),
+                    's' => Some(Action::Stack),
                     c @ '1'..='9' => Some(Action::UseNth(c as usize - '1' as usize)),
                     _ => None,
                 },
@@ -170,6 +190,80 @@ pub fn delete_question(entry: &Entry, groups: &[String]) -> Option<&'static str>
 /// `paste_on_select` setting: on unless explicitly turned off.
 pub fn paste_on_select(setting: Option<&str>) -> bool {
     setting != Some("0")
+}
+
+/// A row of the group picker.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Choice {
+    Existing(String),
+    /// A group to create.
+    New(String),
+}
+
+impl Choice {
+    pub fn name(&self) -> &str {
+        match self {
+            Choice::Existing(name) | Choice::New(name) => name,
+        }
+    }
+}
+
+/// The groups matching what is typed, and the typed name if no group has it.
+pub fn choices(groups: &[String], typed: &str) -> Vec<Choice> {
+    let name = typed.trim();
+    let lower = name.to_lowercase();
+    let mut rows: Vec<Choice> = groups
+        .iter()
+        .filter(|g| g.to_lowercase().contains(&lower))
+        .map(|g| Choice::Existing(g.clone()))
+        .collect();
+    if !name.is_empty() && !groups.iter().any(|g| g == name) {
+        rows.push(Choice::New(name.to_owned()));
+    }
+    rows
+}
+
+pub const DEFAULT_SIZE: (f32, f32) = (550.0, 560.0);
+pub const MIN_SIZE: (f32, f32) = (400.0, 300.0);
+
+/// The size to open at, from the `popup_size` setting (`WIDTHxHEIGHT`, as the app saves it).
+pub fn popup_size(saved: Option<&str>) -> (f32, f32) {
+    saved
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
+        .map(|(w, h)| (w.clamp(MIN_SIZE.0, 2000.0), h.clamp(MIN_SIZE.1, 1600.0)))
+        .unwrap_or(DEFAULT_SIZE)
+}
+
+pub fn size_setting(size: (f32, f32)) -> String {
+    format!("{}x{}", size.0.round(), size.1.round())
+}
+
+/// What another run of the program asks the resident one to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Request {
+    Show,
+    PasteNext,
+    CopyStack,
+}
+
+impl Request {
+    pub fn message(self) -> &'static str {
+        match self {
+            Request::Show => "show",
+            Request::PasteNext => "paste-next",
+            Request::CopyStack => "copy-stack",
+        }
+    }
+
+    pub fn parse(message: &str) -> Option<Request> {
+        [Request::Show, Request::PasteNext, Request::CopyStack].into_iter().find(|r| r.message() == message)
+    }
+
+    /// The command line form, `--` and the message.
+    pub fn from_flag(arg: &str) -> Option<Request> {
+        Request::parse(arg.strip_prefix("--")?)
+    }
 }
 
 #[derive(Default)]
@@ -282,13 +376,66 @@ mod tests {
         assert_eq!(press(Key::Enter, none(), LIST), Some(Action::Activate));
         assert_eq!(chord('1', LIST), Some(Action::UseNth(0)));
         assert_eq!(chord('9', LIST), Some(Action::UseNth(8)));
-        assert_eq!(chord('0', LIST), None);
         assert_eq!(chord('l', LIST), Some(Action::Preview));
         assert_eq!(chord('p', LIST), Some(Action::Pin));
         assert_eq!(press(Key::Delete, none(), LIST), Some(Action::Delete));
         assert_eq!(press(Key::Backspace, command(), LIST), Some(Action::Delete));
         // Ctrl+Backspace deletes a word of the search.
         assert_eq!(press(Key::Backspace, ctrl(), LIST), None);
+    }
+
+    #[test]
+    fn command_s_stacks_and_command_0_resets_the_size() {
+        assert_eq!(chord('s', LIST), Some(Action::Stack));
+        assert_eq!(press(Key::Command('S'), command(), LIST), Some(Action::Stack));
+        for mode in [Mode::List, Mode::Preview, Mode::Confirm, Mode::Picker] {
+            assert_eq!(chord('0', Context { mode, ..LIST }), Some(Action::ResetSize));
+        }
+    }
+
+    #[test]
+    fn the_group_picker_takes_arrows_enter_and_escape_and_leaves_typing() {
+        let cx = Context { mode: Mode::Picker, ..LIST };
+        assert_eq!(press(Key::Down, none(), cx), Some(Action::PickMove(Move::Down)));
+        assert_eq!(chord('k', cx), Some(Action::PickMove(Move::Up)));
+        assert_eq!(press(Key::Enter, none(), cx), Some(Action::Pick));
+        assert_eq!(press(Key::Enter, none(), Context { repeat: true, ..cx }), Some(Action::Ignore));
+        assert_eq!(press(Key::Escape, none(), cx), Some(Action::ClosePicker));
+        for key in [Key::Text("a".into()), Key::Backspace, Key::Delete, Key::Home] {
+            assert_eq!(press(key, none(), cx), None);
+        }
+        assert_eq!(chord('c', cx), None);
+    }
+
+    #[test]
+    fn the_picker_filters_groups_and_offers_to_create_a_new_name() {
+        let groups = vec!["Home".to_owned(), "Work".to_owned()];
+        let existing = |name: &str| Choice::Existing(name.to_owned());
+        assert_eq!(choices(&groups, " "), [existing("Home"), existing("Work")]);
+        assert_eq!(choices(&groups, "wo"), [existing("Work"), Choice::New("wo".into())]);
+        assert_eq!(choices(&groups, " Work "), [existing("Work")]);
+    }
+
+    #[test]
+    fn the_saved_size_uses_the_app_format_within_limits() {
+        assert_eq!(popup_size(Some("800x600")), (800.0, 600.0));
+        assert_eq!(popup_size(None), DEFAULT_SIZE);
+        assert_eq!(popup_size(Some("garbage")), DEFAULT_SIZE);
+        assert_eq!(popup_size(Some("10x10")), (400.0, 300.0));
+        assert_eq!(popup_size(Some("99999x99999")), (2000.0, 1600.0));
+        assert_eq!(size_setting((800.4, 599.6)), "800x600");
+    }
+
+    #[test]
+    fn socket_messages_name_what_to_do() {
+        assert_eq!(Request::parse("show"), Some(Request::Show));
+        assert_eq!(Request::parse("paste-next"), Some(Request::PasteNext));
+        assert_eq!(Request::parse("copy-stack"), Some(Request::CopyStack));
+        assert_eq!(Request::parse(""), None);
+        assert_eq!(Request::from_flag("--paste-next"), Some(Request::PasteNext));
+        assert_eq!(Request::from_flag("--copy-stack"), Some(Request::CopyStack));
+        assert_eq!(Request::from_flag("--show"), Some(Request::Show));
+        assert_eq!(Request::from_flag("paste-next"), None);
     }
 
     #[test]

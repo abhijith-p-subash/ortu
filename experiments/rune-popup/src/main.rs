@@ -1,8 +1,11 @@
 //! Experimental Rune version of Ortu's quick popup, over `ortu-core`. Linux and macOS.
 //!
-//! `ortu-rune-popup [data-dir]` starts resident, records the clipboard and shows the popup;
-//! `ortu-rune-popup --show` asks the running instance to show it again. On macOS Cmd+Ctrl+V does
-//! the same.
+//! `ortu-rune-popup [data-dir]` starts resident, records the clipboard and shows the popup.
+//! The rest ask the running instance, and fail when there is none:
+//! `ortu-rune-popup --show` shows the popup again (on macOS also Cmd+Ctrl+V);
+//! `ortu-rune-popup --paste-next` pastes the next entry of the paste stack (Cmd+Ctrl+B);
+//! `ortu-rune-popup --copy-stack` copies the focused application's selection into the stack
+//! (Cmd+Ctrl+C).
 
 mod browse;
 mod capture;
@@ -14,7 +17,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -28,17 +31,20 @@ use rune::{
     SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
 };
 
-use browse::{Action, Context, Listing, Mode, Move};
+use browse::{Action, Choice, Context, Listing, Mode, Move, Request};
 use entry::Preview;
 
 /// A card and the space under it.
 const ROW: f32 = 66.0;
 const CARD: f32 = 60.0;
-const SIZE: (f32, f32) = (550.0, 560.0);
+const SIZE: (f32, f32) = browse::DEFAULT_SIZE;
 const HEADER: f32 = 56.0;
 /// Type filters next to the search: label and the name the history search knows.
 const KINDS: [(&str, &str); 3] = [("Text", "text"), ("Images", "images"), ("Files", "files")];
 const LIST_PADDING: f32 = 6.0;
+/// The paste stack banner, shown while something is queued.
+const BANNER: f32 = 30.0;
+const PICKER_LIST: &str = "picker-list";
 /// How far an arrow key scrolls the preview.
 const LINE: f32 = 40.0;
 
@@ -62,9 +68,24 @@ struct Popup {
     /// Row of the selection, group rows first.
     picked: usize,
     preview: Option<Shown>,
+    picker: Option<Picker>,
+    /// Entries queued for pasting, next first. Lives as long as the process.
+    stack: Vec<i64>,
+    /// The window's size, noted while drawing.
+    size: Cell<(f32, f32)>,
     /// Entry waiting for the deletion to be confirmed, and the question.
     deleting: Option<(i64, &'static str)>,
     me: AppHandle<Popup>,
+}
+
+/// The open "add to group" picker.
+struct Picker {
+    /// The entry being filed.
+    id: i64,
+    /// Filters the groups, or names a new one.
+    name: TextEdit,
+    picked: usize,
+    error: Option<String>,
 }
 
 /// The open full preview.
@@ -96,6 +117,7 @@ impl Popup {
         self.kind = None;
         self.preview = None;
         self.deleting = None;
+        self.picker = None;
         self.search();
     }
 
@@ -121,6 +143,147 @@ impl Popup {
             })
             .collect();
         self.picked = self.picked.min(self.list.len().saturating_sub(1));
+        self.prune_stack();
+    }
+
+    /// Entries deleted since they were queued leave the stack.
+    fn prune_stack(&mut self) {
+        match self.db.get_items_by_ids(&self.stack) {
+            Ok(items) => self.stack = items.into_iter().map(|item| item.id).collect(),
+            Err(e) => eprintln!("cannot read the paste stack: {e}"),
+        }
+    }
+
+    fn push_stack(&mut self, id: i64) {
+        if !self.stack.contains(&id) {
+            self.stack.push(id);
+        }
+    }
+
+    /// Takes the entry to paste now off the stack.
+    fn next_in_stack(&mut self) -> Option<i64> {
+        self.prune_stack();
+        (!self.stack.is_empty()).then(|| self.stack.remove(0))
+    }
+
+    /// Copies and pastes the next queued entry, away from the UI thread.
+    fn paste_next(&mut self) {
+        let Some(id) = self.next_in_stack() else { return };
+        let (db, data_dir) = (self.db.clone(), self.data_dir.clone());
+        std::thread::spawn(move || {
+            // One at a time: a second request must not replace the clipboard before the first paste.
+            static PASTING: Mutex<()> = Mutex::new(());
+            let _turn = PASTING.lock();
+            if let Err(e) = paste::copy_item(&db, id, || crypto::get_or_create_key(&data_dir)) {
+                return eprintln!("cannot copy the entry: {e}");
+            }
+            if !may_send_keys() {
+                return;
+            }
+            // The shortcut that asked for this may still be held down.
+            std::thread::sleep(Duration::from_millis(300));
+            if let Err(e) = paste::send_paste_shortcut(&db) {
+                eprintln!("paste failed: {e}");
+            }
+        });
+    }
+
+    /// Copies the focused application's selection into the stack, away from the UI thread.
+    fn copy_to_stack(&mut self) {
+        if !may_send_keys() {
+            return;
+        }
+        let host = capture::Host { db: self.db.clone(), data_dir: self.data_dir.clone(), paused: self.paused.clone() };
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let protected = |text: &str| ortu_core::clipboard::is_protected(&host, text);
+            match paste::copy_selection(&host.db, protected) {
+                Ok(Some(id)) => me.update(move |s, _| {
+                    s.push_stack(id);
+                    s.reload();
+                }),
+                Ok(None) => {}
+                Err(e) => eprintln!("cannot copy the selection: {e}"),
+            }
+        });
+    }
+
+    fn serve(&mut self, request: Request, tx: &mut Tx) {
+        match request {
+            Request::Show => self.open(tx),
+            Request::PasteNext => self.paste_next(),
+            Request::CopyStack => self.copy_to_stack(),
+        }
+    }
+
+    fn open_picker(&mut self, id: i64) {
+        let mut name = TextEdit::new("");
+        name.focused = true;
+        self.query.focused = false;
+        self.picker = Some(Picker { id, name, picked: 0, error: None });
+    }
+
+    fn close_picker(&mut self) {
+        self.picker = None;
+        self.query.focused = true;
+    }
+
+    fn move_pick(&mut self, to: Move, tx: &mut Tx) {
+        let Some(picker) = &mut self.picker else { return };
+        let rows = browse::choices(&self.list.groups, &picker.name.text);
+        picker.picked = browse::moved(picker.picked, rows.len(), 1, to);
+        if let Some(choice) = rows.get(picker.picked) {
+            tx.scroll_into_view(choice_key(choice));
+        }
+    }
+
+    /// Files the picker's entry into the chosen group; a refusal stays on screen.
+    fn pick(&mut self, choice: Choice, tx: &mut Tx) {
+        let Some(id) = self.picker.as_ref().map(|p| p.id) else { return };
+        let created = match &choice {
+            Choice::New(name) => self.db.create_group(name.clone()).map(drop).map_err(|e| e.to_string()),
+            Choice::Existing(_) => Ok(()),
+        };
+        let key = || crypto::get_or_create_key(&self.data_dir);
+        let filed = created.and_then(|()| self.db.add_to_group_and_seal(id, choice.name(), key));
+        match filed {
+            Ok(()) => {
+                self.close_picker();
+                self.reload();
+                self.reveal(tx);
+            }
+            Err(e) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.error = Some(e);
+                }
+            }
+        }
+    }
+
+    fn pick_selected(&mut self, tx: &mut Tx) {
+        let Some(picker) = &self.picker else { return };
+        let rows = browse::choices(&self.list.groups, &picker.name.text);
+        if let Some(choice) = rows.get(picker.picked) {
+            self.pick(choice.clone(), tx);
+        }
+    }
+
+    fn remember_size(&self) {
+        if let Err(e) = self.db.set_setting("popup_size", &browse::size_setting(self.size.get())) {
+            eprintln!("cannot remember the size: {e}");
+        }
+    }
+
+    fn reset_size(&mut self, tx: &mut Tx) {
+        tx.resize_window_instant(SIZE);
+        // Saved now as well: the compositor may keep the window as it is.
+        self.size.set(SIZE);
+        self.remember_size();
+    }
+
+    fn list_height(&self) -> f32 {
+        let banner = if self.stack.is_empty() { 0.0 } else { BANNER };
+        self.size.get().1 - HEADER - 1.0 - banner - 2.0 * LIST_PADDING
     }
 
     fn reveal(&self, tx: &mut Tx) {
@@ -143,7 +306,9 @@ impl Popup {
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let (from, to) = self.query.range();
         let cx = Context {
-            mode: if self.deleting.is_some() {
+            mode: if self.picker.is_some() {
+                Mode::Picker
+            } else if self.deleting.is_some() {
                 Mode::Confirm
             } else if self.preview.is_some() {
                 Mode::Preview
@@ -158,7 +323,7 @@ impl Popup {
         let Some(action) = browse::action(ev, cx) else { return false };
         match action {
             Action::Select(to) => {
-                let page = browse::page_size(SIZE.1 - HEADER - 1.0 - 2.0 * LIST_PADDING, ROW);
+                let page = browse::page_size(self.list_height(), ROW);
                 self.picked = browse::moved(self.picked, self.list.len(), page, to);
                 self.reveal(tx);
             }
@@ -190,6 +355,15 @@ impl Popup {
             }
             Action::Cancel => self.deleting = None,
             Action::Pin => self.pin(tx),
+            Action::Stack => {
+                if let Some(id) = self.selected() {
+                    self.push_stack(id);
+                }
+            }
+            Action::ResetSize => self.reset_size(tx),
+            Action::PickMove(to) => self.move_pick(to, tx),
+            Action::Pick => self.pick_selected(tx),
+            Action::ClosePicker => self.close_picker(),
             Action::LeaveGroup => self.leave_group(tx),
             Action::Close => tx.close_window(),
             Action::Ignore => {}
@@ -238,11 +412,8 @@ impl Popup {
         if !browse::paste_on_select(setting.as_deref()) {
             return;
         }
-        #[cfg(target_os = "macos")]
-        if !paste::accessibility_trusted() {
-            return eprintln!(
-                "copied, not pasted: allow this program in System Settings -> Privacy & Security -> Accessibility"
-            );
+        if !may_send_keys() {
+            return;
         }
         let db = self.db.clone();
         std::thread::spawn(move || {
@@ -328,6 +499,16 @@ impl Popup {
 
 const PREVIEW_BODY: &str = "preview-body";
 
+/// Whether keystrokes may be sent to other applications; says how to allow it when not.
+fn may_send_keys() -> bool {
+    #[cfg(target_os = "macos")]
+    if !paste::accessibility_trusted() {
+        eprintln!("not allowed to send keys: allow this program in System Settings -> Privacy & Security -> Accessibility");
+        return false;
+    }
+    true
+}
+
 /// Closes the popup and gives the focus back to the application underneath.
 fn dismiss(tx: &mut Tx) {
     // On macOS the popup is a non-activating panel: the application underneath
@@ -389,7 +570,14 @@ fn list_row(s: &Popup, n: usize) -> El {
                 true => ("Pinned", accent.alpha(0.25)),
                 false => ("Pin", Color::TRANSPARENT),
             };
+            let id = entry.id;
             buttons = buttons
+                .child(chip(format!("file-{id}"), "Group", t.text_secondary, Color::TRANSPARENT).on_press_tx(
+                    move |s: &mut Popup, _| {
+                        s.picked = n;
+                        s.open_picker(id);
+                    },
+                ))
                 .child(chip(format!("pin-{}", entry.id), pin, t.text_secondary, fill).on_press_tx(
                     move |s: &mut Popup, tx| {
                         s.picked = n;
@@ -411,7 +599,81 @@ fn list_row(s: &Popup, n: usize) -> El {
     col().key(s.row_key(n)).w_full().h(ROW).child(card)
 }
 
-fn preview_view(shown: &Shown, dark: bool) -> El {
+fn choice_key(choice: &Choice) -> String {
+    match choice {
+        Choice::Existing(name) => format!("pick-{name}"),
+        Choice::New(_) => "pick+new".to_owned(),
+    }
+}
+
+fn picker_view(picker: &Picker, groups: &[String], dark: bool) -> El {
+    let t = tok::theme(dark);
+    let accent = tok::accent(0, dark);
+    let field = text_input(&picker.name, type_::BODY.lh(26.0))
+        .key("picker-name")
+        .label("Group name")
+        .single_line()
+        .grow(1.0)
+        .color(t.text)
+        .placeholder("Find or create a group\u{2026}", t.text_secondary)
+        .on_edit(|s: &mut Popup| match &mut s.picker {
+            Some(picker) => &mut picker.name,
+            None => &mut s.query,
+        })
+        .on_input_change(|s: &mut Popup, tx| {
+            if let Some(picker) = &mut s.picker {
+                picker.picked = 0;
+                picker.error = None;
+            }
+            tx.scroll_to_y(PICKER_LIST, 0.0);
+        });
+    let mut list = col().key(PICKER_LIST).grow(1.0).w_full().gap(2.0).scroll(ScrollSpec::default());
+    for (n, choice) in browse::choices(groups, &picker.name.text).into_iter().enumerate() {
+        let label = match &choice {
+            Choice::Existing(name) => name.clone(),
+            Choice::New(name) => format!("Create \u{201c}{name}\u{201d}"),
+        };
+        let fill = if n == picker.picked { accent.alpha(0.22) } else { Color::TRANSPARENT };
+        list = list.child(
+            row()
+                .key(choice_key(&choice))
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .radius(6.0)
+                .center_y()
+                .fill(fill)
+                .child(text(label).font(type_::BODY).color(t.text).truncate())
+                .on_press_tx(move |s: &mut Popup, tx| s.pick(choice.clone(), tx)),
+        );
+    }
+    let search = row().h(38.0).w_full().px(10.0).radius(10.0).center_y().border(1.0, t.separator);
+    let mut panel = col()
+        .w_full()
+        .h_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.separator)
+        // A click inside the panel must not close it.
+        .on_press_tx(|_: &mut Popup, _| {})
+        .child(text("Add to group").font(type_::BODY).color(t.text_secondary))
+        .child(search.child(field));
+    if let Some(error) = &picker.error {
+        panel = panel.child(text(error.clone()).key("picker-error").font(type_::BODY).color(accent).wrap());
+    }
+    col()
+        .key("picker")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.card.alpha(0.9))
+        .modal(false, Popup::close_picker)
+        .on_press_tx(|s: &mut Popup, _| s.close_picker())
+        .padding(40.0)
+        .child(panel.child(list))
+}
+
+fn preview_view(shown: &Shown, dark: bool, height: f32) -> El {
     let t = tok::theme(dark);
     let content = match &shown.content {
         Preview::Sealed => text("Encrypted entry: its content is not shown in the preview.")
@@ -420,7 +682,7 @@ fn preview_view(shown: &Shown, dark: bool) -> El {
             .wrap(),
         Preview::Text(content) => text(content.clone()).font(type_::BODY.mono()).color(t.text).wrap(),
         Preview::Image => match &shown.image {
-            Some(img) => el().w_full().h(SIZE.1 - 100.0).pixels_fit(img.pixels(), SurfaceFit::Fit),
+            Some(img) => el().w_full().h(height - 100.0).pixels_fit(img.pixels(), SurfaceFit::Fit),
             None => text("This image could not be loaded.").font(type_::BODY).color(t.text_secondary),
         },
     };
@@ -466,6 +728,7 @@ fn confirm_view(question: &'static str, dark: bool) -> El {
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     s.dark.set(cx.system_dark());
+    s.size.set(cx.window_size());
     let t = tok::theme(s.dark.get());
     let placeholder = match &s.group {
         Some(group) => format!("Search in {group}\u{2026}"),
@@ -525,13 +788,35 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         .h_full()
         .fill(t.card)
         .child(header)
-        .child(el().h(1.0).w_full().fill(t.separator))
-        .child(list);
+        .child(el().h(1.0).w_full().fill(t.separator));
+    if !s.stack.is_empty() {
+        let next = if cfg!(target_os = "macos") { "Cmd+Ctrl+B" } else { "--paste-next" };
+        let queued = format!("{} in paste stack \u{b7} {next} to paste next", s.stack.len());
+        root = root.child(
+            row()
+                .key("stack")
+                .h(BANNER)
+                .w_full()
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .fill(accent.alpha(0.1))
+                .child(text(queued).font(type_::BODY.lh(18.0)).color(t.text).grow(1.0).min_w(0.0).truncate())
+                .child(
+                    chip("stack-clear".to_owned(), "Clear", t.text_secondary, t.text.alpha(0.08))
+                        .on_press_tx(|s: &mut Popup, _| s.stack.clear()),
+                ),
+        );
+    }
+    root = root.child(list);
     if let Some(shown) = &s.preview {
-        root = root.child(preview_view(shown, s.dark.get()));
+        root = root.child(preview_view(shown, s.dark.get(), s.size.get().1));
     }
     if let Some((_, question)) = s.deleting {
         root = root.child(confirm_view(question, s.dark.get()));
+    }
+    if let Some(picker) = &s.picker {
+        root = root.child(picker_view(picker, &s.list.groups, s.dark.get()));
     }
     root
 }
@@ -565,17 +850,28 @@ fn listen(me: AppHandle<Popup>) {
             if stream.take(16).read_to_string(&mut command).is_err() {
                 continue;
             }
+            let Some(request) = Request::parse(&command) else { continue };
             let asked = Instant::now();
             me.update(move |s, tx| {
-                s.open(tx);
-                eprintln!("show: reloaded in {:?}", asked.elapsed());
+                s.serve(request, tx);
+                eprintln!("{}: handled in {:?}", request.message(), asked.elapsed());
             });
         }
     });
 }
 
+fn saved_size(db: &ClipboardDB) -> (f32, f32) {
+    browse::popup_size(db.get_setting("popup_size").ok().flatten().as_deref())
+}
+
+/// Asks the resident instance to do something.
+fn ask(request: Request) -> std::io::Result<()> {
+    UnixStream::connect(socket_path())?.write_all(request.message().as_bytes())
+}
+
 fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popup, Waker)>) -> App<Popup> {
-    let spec = AppSpec::<Popup> { setup, ..AppSpec::new("Ortu Rune popup", SIZE, || unreachable!(), view) };
+    let size = saved_size(&db);
+    let spec = AppSpec::<Popup> { setup, ..AppSpec::new("Ortu Rune popup", size, || unreachable!(), view) };
     let app = App::new(spec).app_id("ortu-rune-popup").keep_running();
     let me = app.handle();
     // Ahead of the search field, which keeps the keys this leaves.
@@ -598,8 +894,12 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
             picked: 0,
             preview: None,
             deleting: None,
+            picker: None,
+            stack: Vec::new(),
+            size: Cell::new(size),
             me,
         })
+        .on_close(|s, _| s.remember_size())
         .on_focus(|_, focused, tx| {
             if !focused {
                 tx.close_window();
@@ -609,15 +909,15 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
 
 fn main() {
     let arg = std::env::args().nth(1);
-    if arg.as_deref() == Some("--show") {
-        if let Err(e) = UnixStream::connect(socket_path()).and_then(|mut s| s.write_all(b"show")) {
+    if let Some(request) = arg.as_deref().and_then(Request::from_flag) {
+        if let Err(e) = ask(request) {
             eprintln!("no running instance: {e}");
             std::process::exit(1);
         }
         return;
     }
     // A second instance would record every copy twice and take over the socket.
-    if UnixStream::connect(socket_path()).and_then(|mut s| s.write_all(b"show")).is_ok() {
+    if ask(Request::Show).is_ok() {
         eprintln!("already running: asked it to show the popup");
         return;
     }
@@ -652,15 +952,13 @@ fn main() {
             .on_quit(|_, _| eprintln!("quit"));
         // On Linux the compositor binds the key and runs `--show`.
         #[cfg(target_os = "macos")]
-        let app = app.global_shortcut("cmd+ctrl+v", |s, tx| s.open(tx));
-        let window = WindowOptions {
-            borderless: true,
-            resizable: false,
-            // A fixed size makes niri float the window without a window rule.
-            min_size: Some(SIZE),
-            max_size: Some(SIZE),
-            ..Default::default()
-        };
+        let app = app
+            .global_shortcut("cmd+ctrl+v", |s, tx| s.open(tx))
+            // Not the installed app's keys.
+            .global_shortcut("cmd+ctrl+b", |s, _| s.paste_next())
+            .global_shortcut("cmd+ctrl+c", |s, _| s.copy_to_stack());
+        // niri floats it with a window rule on the app id.
+        let window = WindowOptions { borderless: true, min_size: Some(browse::MIN_SIZE), ..Default::default() };
         // On macOS the panel starts hidden and opens on the active Space,
         // full-screen ones included.
         let options = if cfg!(target_os = "macos") {
@@ -816,6 +1114,163 @@ mod tests {
         click(&mut rt, "kind-text");
         rt.state.refresh();
         assert_eq!(rt.state.kind, None);
+
+        drop(rt);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A popup over a database of its own, drawn at the default size.
+    fn start(name: &str, fill: impl FnOnce(&ClipboardDB)) -> (PathBuf, Arc<ClipboardDB>, Runtime<Popup>) {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-{name}-{}", std::process::id()));
+        let db = Arc::new(ClipboardDB::open(Some(&dir)).unwrap());
+        fill(&db);
+        let mut rt = popup_app(dir.clone(), db.clone(), None).headless_runtime(SIZE, Env::new(true, 1.0));
+        rt.state.refresh();
+        rt.frame(0.0);
+        (dir, db, rt)
+    }
+
+    fn click(rt: &mut Runtime<Popup>, key: &str) {
+        rt.click(key);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn id_of(db: &ClipboardDB, content: &str) -> i64 {
+        db.get_history(None).unwrap().iter().find(|i| i.raw_content == content).unwrap().id
+    }
+
+    #[test]
+    fn command_s_queues_entries_once_in_order_and_clear_empties_the_stack() {
+        let (dir, db, mut rt) = start("stack", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+            db.insert_item("beta".into(), None).unwrap();
+        });
+        let (alpha, beta) = (id_of(&db, "alpha"), id_of(&db, "beta"));
+        assert!(rt.find("stack").is_none());
+
+        ctrl(&mut rt, 's');
+        ctrl(&mut rt, 's');
+        plain(&mut rt, Key::Down);
+        ctrl(&mut rt, 's');
+        assert_eq!(rt.state.stack, [beta, alpha]);
+        assert!(rt.find("stack").is_some());
+        // Reopening the popup keeps the queue.
+        rt.state.refresh();
+        assert_eq!(rt.state.stack, [beta, alpha]);
+        assert_eq!(rt.state.next_in_stack(), Some(beta));
+        assert_eq!(rt.state.stack, [alpha]);
+
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "stack-clear");
+        assert!(rt.state.stack.is_empty() && rt.find("stack").is_none());
+        assert_eq!((rt.state.next_in_stack(), db.get_history(None).unwrap().len()), (None, 2));
+
+        drop((rt, db));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_entry_leaves_the_stack() {
+        let (dir, db, mut rt) = start("stack-delete", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+        });
+        ctrl(&mut rt, 's');
+        plain(&mut rt, Key::Delete);
+        assert!(rt.state.stack.is_empty() && rt.find("stack").is_none());
+        drop((rt, db));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_group_button_files_an_entry_with_the_keyboard_or_the_mouse() {
+        let (dir, db, mut rt) = start("picker", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+            db.create_group("Home".into()).unwrap();
+            db.create_group("Work".into()).unwrap();
+        });
+        let alpha = id_of(&db, "alpha");
+        let groups = |db: &ClipboardDB| db.get_history(None).unwrap()[0].groups.clone();
+        let button = format!("file-{alpha}");
+
+        // Arrows and Enter.
+        click(&mut rt, &button);
+        assert!(rt.find("picker").is_some());
+        plain(&mut rt, Key::Down);
+        plain(&mut rt, Key::Enter);
+        assert!(rt.state.picker.is_none() && rt.find("picker").is_none());
+        assert_eq!(groups(&db), ["Work"]);
+
+        // Escape closes only the picker, and the search has the focus again.
+        click(&mut rt, &button);
+        typed(&mut rt, "ho");
+        assert_eq!(rt.state.query.text, "");
+        plain(&mut rt, Key::Escape);
+        assert!(rt.state.picker.is_none());
+        assert_eq!(groups(&db), ["Work"]);
+        typed(&mut rt, "alp");
+        assert_eq!(rt.state.query.text, "alp");
+
+        // The mouse picks a group.
+        click(&mut rt, &button);
+        click(&mut rt, "pick-Home");
+        let mut filed = groups(&db);
+        filed.sort();
+        assert_eq!(filed, ["Home", "Work"]);
+
+        // A new name is created.
+        click(&mut rt, &button);
+        typed(&mut rt, "Ideas");
+        plain(&mut rt, Key::Enter);
+        assert!(db.get_categories().unwrap().contains(&"Ideas".to_owned()));
+        assert!(groups(&db).contains(&"Ideas".to_owned()));
+
+        drop((rt, db));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_picker_keeps_the_secure_group_rules() {
+        let (dir, db, mut rt) = start("picker-secure", |db| {
+            db.insert_image("hash", b"png", b"thumb").unwrap();
+            db.insert_item("hunter2".into(), None).unwrap();
+            db.create_group("Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+        });
+        let secret = id_of(&db, "hunter2");
+        let image = db.get_history(None).unwrap().iter().find(|i| i.content_type == "image").unwrap().id;
+
+        click(&mut rt, &format!("file-{image}"));
+        plain(&mut rt, Key::Enter);
+        let error = rt.state.picker.as_ref().and_then(|p| p.error.clone());
+        assert_eq!(error.as_deref(), Some("Only text can go into a secure group"));
+        assert!(rt.find("picker-error").is_some() && !db.in_secure_group(image).unwrap());
+        plain(&mut rt, Key::Escape);
+
+        click(&mut rt, &format!("file-{secret}"));
+        plain(&mut rt, Key::Enter);
+        assert!(db.in_secure_group(secret).unwrap());
+        assert!(db.get_item_payload(secret).unwrap().1.starts_with("enc:v1:"));
+        // Gone from the top level at once.
+        assert_eq!(rt.state.list.entries.len(), 1);
+
+        drop((rt, db));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_size_is_remembered_and_command_0_restores_the_default() {
+        let (dir, db, mut rt) = start("size", |_| {});
+        let saved = || db.get_setting("popup_size").unwrap();
+
+        rt.set_viewport((800.0, 600.0), 1.0);
+        rt.frame(1.0 / 60.0);
+        rt.state.remember_size();
+        assert_eq!(saved().as_deref(), Some("800x600"));
+
+        // The window itself is resized by the native host, which a headless run has not.
+        ctrl(&mut rt, '0');
+        assert_eq!(saved().as_deref(), Some("550x560"));
 
         drop(rt);
         drop(db);
