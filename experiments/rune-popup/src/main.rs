@@ -923,8 +923,8 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     s.size.set(cx.window_size());
     let t = tok::theme(s.dark.get());
     let placeholder = match &s.group {
-        Some(group) => format!("Search in {group}\u{2026}"),
-        None => "Search history, groups\u{2026}".to_owned(),
+        Some(group) => format!("Search in {group} or /regex/\u{2026}"),
+        None => "Search history, groups or /regex/\u{2026}".to_owned(),
     };
     let field = text_input(&s.query, type_::BODY.lh(26.0))
         .key("query")
