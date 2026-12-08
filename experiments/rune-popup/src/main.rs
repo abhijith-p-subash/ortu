@@ -940,14 +940,8 @@ fn preview_view(shown: &Shown, dark: bool, window: (f32, f32)) -> El {
 
 fn confirm_view(question: &'static str, dark: bool) -> El {
     let p = palette(dark);
-    // Keys, not buttons: a click anywhere cancels.
-    let primary = row()
-        .h(28.0)
-        .px(12.0)
-        .radius(8.0)
-        .center()
-        .fill(p.accent)
-        .child(text("Enter: delete").font(small(12.0, 600.0)).color(p.accent_fg));
+    // Keys, not buttons: a click anywhere cancels, so neither may look clickable.
+    let primary = text("Enter: delete").font(small(12.0, 600.0)).color(p.accent);
     let keys = row()
         .w_full()
         .gap(16.0)
@@ -990,7 +984,7 @@ fn footer(s: &Popup) -> El {
         (format!("{command}c"), "copy"),
         (format!("{command}l"), "preview"),
         (format!("{command}s"), "stack"),
-        ("esc".to_owned(), "hide"),
+        ("esc".to_owned(), if s.group.is_some() { "back" } else { "hide" }),
     ] {
         let hint = row().gap(3.0).center_y().child(kbd(key, 8.0, &p));
         keys = keys.child(hint.child(text(does).font(small(9.0, 400.0)).color(p.fg.alpha(0.35))));
@@ -1097,7 +1091,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             .child(text(s.stack.len().to_string()).font(small(11.0, 600.0)).color(p.accent))
             .child(words("in paste stack \u{b7}"))
             .child(kbd(next, 9.0, &p))
-            .child(words("to paste next"));
+            .child(words("to paste next").min_w(0.0).truncate());
         let clear = row()
             .key("stack-clear")
             .h(22.0)
@@ -1915,6 +1909,13 @@ mod tests {
             assert!(shown.iter().any(|t| t == hint), "no {hint}");
         }
         assert!(!shown.iter().any(|t| t.contains("outside this popup")));
+        // Inside a group Esc leaves it instead of hiding the popup.
+        rt.update(|s, _| s.group = Some("Work".to_owned()));
+        settle(&mut rt);
+        let inside = texts(&rt);
+        assert!(inside.iter().any(|t| t == "back") && !inside.iter().any(|t| t == "hide"));
+        rt.update(|s, _| s.group = None);
+        settle(&mut rt);
         // Also in the narrowest window.
         for size in [SIZE, browse::MIN_SIZE] {
             rt.set_viewport(size, 1.0);
