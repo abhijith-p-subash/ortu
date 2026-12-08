@@ -1,30 +1,32 @@
-//! Experimental Rune version of Ortu's quick popup. Linux (Wayland) only.
+//! Experimental Rune version of Ortu's quick popup, over `ortu-core`. Linux and macOS.
 //!
-//! `ortu-rune-popup [db]` starts resident and shows the popup; `ortu-rune-popup --show`
-//! asks the running instance to show it again.
+//! `ortu-rune-popup [data-dir]` starts resident and shows the popup; `ortu-rune-popup --show`
+//! asks the running instance to show it again. On macOS Cmd+Ctrl+V does the same.
 
-mod history;
+mod entry;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ortu_core::db::ClipboardDB;
+use ortu_core::{crypto, paste};
 use rune::tok::{self, type_};
 use rune::{
     App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Image, ImageCache, Key, KeyEvent, ScrollSpec,
     SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
 };
 
-use history::{Entry, Kind};
+use entry::Entry;
 
 const ROW: f32 = 36.0;
 
 struct Popup {
-    db: PathBuf,
+    data_dir: PathBuf,
+    db: Arc<ClipboardDB>,
     entries: Vec<Entry>,
-    found: Vec<usize>,
     thumbs: Vec<Option<Image>>,
     cache: Option<ImageCache>,
     query: TextEdit,
@@ -33,64 +35,64 @@ struct Popup {
 }
 
 impl Popup {
-    /// Reloads the history and resets the search, as each opening of the popup does.
+    /// Resets the search, as each opening of the popup does.
     fn refresh(&mut self) {
-        self.entries = history::load(&self.db).unwrap_or_else(|e| {
-            eprintln!("cannot read {}: {e}", self.db.display());
+        self.query.clear();
+        self.query.focused = true;
+        self.search();
+    }
+
+    fn search(&mut self) {
+        let query = Some(self.query.text.clone()).filter(|q| !q.is_empty());
+        let items = self.db.get_history(query).unwrap_or_else(|e| {
+            eprintln!("cannot read the history: {e}");
             Vec::new()
         });
+        self.entries = items.into_iter().map(Entry::from).collect();
         self.thumbs = self
             .entries
             .iter()
-            .map(|e| match (&e.kind, &self.cache) {
-                (Kind::Image { thumb, .. }, Some(cache)) => Some(cache.load(thumb.clone())),
-                _ => None,
+            .map(|e| {
+                let hash = e.image.as_ref()?;
+                let thumb = self.db.get_blob_thumb(hash).ok()?;
+                Some(self.cache.as_ref()?.load(thumb))
             })
             .collect();
-        self.query.clear();
-        self.query.focused = true;
-        self.filter();
-    }
-
-    fn filter(&mut self) {
-        self.found = history::search(&self.entries, &self.query.text);
         self.picked = 0;
     }
 
     fn step(&mut self, down: bool, tx: &mut Tx) {
-        let last = self.found.len().saturating_sub(1);
+        let last = self.entries.len().saturating_sub(1);
         self.picked = if down { (self.picked + 1).min(last) } else { self.picked.saturating_sub(1) };
-        if let Some(&i) = self.found.get(self.picked) {
-            tx.scroll_into_view(row_key(self.entries[i].id));
+        if let Some(entry) = self.entries.get(self.picked) {
+            tx.scroll_into_view(row_key(entry.id));
         }
     }
 
     fn paste(&mut self, tx: &mut Tx) {
-        let Some(&i) = self.found.get(self.picked) else { return };
-        let (mime, bytes) = match &self.entries[i].kind {
-            Kind::Text(body) => ("text/plain;charset=utf-8".to_owned(), body.clone().into_bytes()),
-            Kind::Image { hash, .. } => match history::image(&self.db, hash) {
-                Ok(found) => found,
-                Err(e) => return eprintln!("cannot read image: {e}"),
-            },
-        };
+        let Some(entry) = self.entries.get(self.picked) else { return };
+        let key = || crypto::get_or_create_key(&self.data_dir);
+        if let Err(e) = paste::copy_item(&self.db, entry.id, key) {
+            return eprintln!("cannot copy the entry: {e}");
+        }
         tx.close_window();
+        #[cfg(target_os = "macos")]
+        paste::hide_application();
+        let db = self.db.clone();
         std::thread::spawn(move || {
-            if let Err(e) = copy_and_paste(&mime, &bytes) {
+            // Give the system time to focus the previous window.
+            std::thread::sleep(Duration::from_millis(if cfg!(target_os = "macos") { 200 } else { 80 }));
+            if let Err(e) = paste::send_paste_shortcut(&db) {
                 eprintln!("paste failed: {e}");
             }
         });
     }
-}
 
-fn copy_and_paste(mime: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let mut copy = Command::new("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).spawn()?;
-    copy.stdin.take().expect("piped stdin").write_all(bytes)?;
-    copy.wait()?;
-    // Give the compositor time to focus the previous window.
-    std::thread::sleep(Duration::from_millis(80));
-    Command::new("wtype").args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]).status()?;
-    Ok(())
+    fn open(&mut self) {
+        self.refresh();
+        self.me.show();
+        self.me.focus();
+    }
 }
 
 fn row_key(id: i64) -> String {
@@ -99,8 +101,7 @@ fn row_key(id: i64) -> String {
 
 fn entry_row(s: &Popup, n: usize) -> El {
     let t = tok::theme(true);
-    let i = s.found[n];
-    let entry = &s.entries[i];
+    let entry = &s.entries[n];
     let on = n == s.picked;
     let ink = if on { Color::WHITE } else { t.text };
     let mut line = row()
@@ -112,7 +113,7 @@ fn entry_row(s: &Popup, n: usize) -> El {
         .radius(8.0)
         .center_y()
         .fill(if on { tok::accent(0, true).alpha(0.85) } else { Color::TRANSPARENT });
-    if let Some(Some(img)) = s.thumbs.get(i) {
+    if let Some(Some(img)) = s.thumbs.get(n) {
         line = line.child(el().size(48.0, 30.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
     }
     line.child(text(entry.label.clone()).font(type_::BODY).color(ink))
@@ -141,12 +142,12 @@ fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
             }
             true
         })
-        .on_input_change(|s: &mut Popup, _| s.filter())
+        .on_input_change(|s: &mut Popup, _| s.search())
         .on_submit(Popup::paste);
     let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-        s.found.len(),
+        s.entries.len(),
         ROW,
-        |s: &Popup, n| row_key(s.entries[s.found[n]].id).into(),
+        |s: &Popup, n| row_key(s.entries[n].id).into(),
         entry_row,
     );
     col()
@@ -156,6 +157,15 @@ fn view(s: &Popup, _: &mut Cx<Popup>) -> El {
         .child(row().h(48.0).px(16.0).center_y().child(field))
         .child(el().h(1.0).w_full().fill(t.separator))
         .child(col().key("list").grow(1.0).w_full().padding(6.0).scroll(ScrollSpec::default()).child(rows))
+}
+
+fn default_data_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/ortu-rune-proto")
+    } else {
+        home.join(".local/share/ortu-rune-proto")
+    }
 }
 
 fn socket_path() -> PathBuf {
@@ -178,11 +188,9 @@ fn listen(me: AppHandle<Popup>) {
             }
             let asked = Instant::now();
             me.update(move |s, _| {
-                s.refresh();
+                s.open();
                 eprintln!("show: reloaded in {:?}", asked.elapsed());
             });
-            me.show();
-            me.focus();
         }
     });
 }
@@ -196,10 +204,15 @@ fn main() {
         }
         return;
     }
-    let db = arg.map(PathBuf::from).unwrap_or_else(|| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        home.join(".local/share/ortu-rune-proto/proto.db")
-    });
+    let data_dir = arg.map(PathBuf::from).unwrap_or_else(default_data_dir);
+    // A copy made by make-db.sh, never the live Ortu data.
+    let db = match ClipboardDB::open(Some(&data_dir)) {
+        Ok(db) => Arc::new(db),
+        Err(e) => {
+            eprintln!("cannot open {}: {e}", data_dir.display());
+            std::process::exit(1);
+        }
+    };
 
     rune::run_windows(move |_| {
         let spec = AppSpec::<Popup> {
@@ -214,9 +227,9 @@ fn main() {
         let me = app.handle();
         let app = app
             .init(move || Popup {
+                data_dir,
                 db,
                 entries: Vec::new(),
-                found: Vec::new(),
                 thumbs: Vec::new(),
                 cache: None,
                 query: TextEdit::new(""),
@@ -228,6 +241,9 @@ fn main() {
                     tx.close_window();
                 }
             });
+        // On Linux the compositor binds the key and runs `--show`.
+        #[cfg(target_os = "macos")]
+        let app = app.global_shortcut("cmd+ctrl+v", |s, _| s.open());
         let options = WindowOptions {
             borderless: true,
             resizable: false,

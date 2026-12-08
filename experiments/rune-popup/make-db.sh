@@ -1,22 +1,28 @@
 #!/bin/sh
-# Builds the prototype database from the live one, opened read-only.
-# Sensitive entries and members of secure groups are never copied.
+# Builds the prototype data directory from the live database, opened read-only.
+# Sensitive entries and members of secure groups are removed from the copy.
 set -eu
+case "$(uname)" in
+  Darwin) data="$HOME/Library/Application Support" ;;
+  *) data="$HOME/.local/share" ;;
+esac
 # Takes no arguments: the output is deleted first, so its path must never come from outside.
-live="$HOME/.local/share/com.ortu.clipboard/ortu.db"
-out="$HOME/.local/share/ortu-rune-proto/proto.db"
-mkdir -p "$(dirname "$out")"
-chmod 700 "$(dirname "$out")"
-rm -f "$out"
+live="$data/com.ortu.clipboard/ortu.db"
+dir="$data/ortu-rune-proto"
+out="$dir/ortu.db"
 umask 077
-sqlite3 "$out" <<SQL
-ATTACH 'file:$live?mode=ro' AS live;
-CREATE TABLE history AS SELECT id, content_type, raw_content, description, created_at
-  FROM live.history
-  WHERE COALESCE(is_sensitive, 0) = 0
-    AND id NOT IN (SELECT ig.item_id FROM live.item_groups ig
-                   JOIN live.groups g ON g.id = ig.group_id WHERE g.is_secure = 1);
-CREATE TABLE blobs AS SELECT hash, mime, data, thumb FROM live.blobs
-  WHERE hash IN (SELECT raw_content FROM history WHERE content_type = 'image');
+mkdir -p "$dir"
+chmod 700 "$dir"
+rm -f "$out" "$out-wal" "$out-shm"
+sqlite3 -readonly "$live" "VACUUM INTO '$(printf %s "$out" | sed "s/'/''/g")'"
+sqlite3 "$out" <<'SQL'
+PRAGMA secure_delete = ON;
+PRAGMA foreign_keys = ON;
+DELETE FROM history WHERE COALESCE(is_sensitive, 0) = 1
+  OR id IN (SELECT ig.item_id FROM item_groups ig
+            JOIN groups g ON g.id = ig.group_id WHERE g.is_secure = 1);
+DELETE FROM blobs
+  WHERE hash NOT IN (SELECT raw_content FROM history WHERE content_type = 'image');
+VACUUM;
 SQL
-sqlite3 "$out" "SELECT COUNT(*) || ' entries copied to $out' FROM history"
+printf '%s entries copied to %s\n' "$(sqlite3 "$out" 'SELECT COUNT(*) FROM history')" "$out"

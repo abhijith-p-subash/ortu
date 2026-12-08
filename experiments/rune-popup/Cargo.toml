@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
-rusqlite = { version = "0.37.0", features = ["bundled"] }
+ortu-core = { path = "../../crates/ortu-core" }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
