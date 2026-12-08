@@ -42,7 +42,7 @@ const CARD: f32 = 60.0;
 /// A line of a card's label or content.
 const CARD_LINE: f32 = 18.0;
 /// The entry count and the key hints under the list.
-const FOOTER: f32 = 36.0;
+const FOOTER: f32 = 24.0;
 /// The full preview: its title bar, its footer and the space around its body.
 const PREVIEW_TITLE: f32 = 36.0;
 const PREVIEW_FOOTER: f32 = 36.0;
@@ -657,16 +657,28 @@ fn list_row(s: &Popup, n: usize) -> El {
                 s.picked = n;
                 s.open_preview();
             });
-            if entry.description.is_some() {
-                lines = lines.child(text(entry.label.clone()).font(type_::TITLE.lh(CARD_LINE)).color(t.text).truncate());
-            }
             // The selected card shows more of the content.
             let content = if on {
                 text(entry.content.clone()).wrap().max_lines(3)
             } else {
                 text(entry.content.split_whitespace().take(60).collect::<Vec<_>>().join(" ")).truncate()
             };
-            lines = lines.child(content.key(format!("content-{}", entry.id)).font(line).color(t.text));
+            let content = content.key(format!("content-{}", entry.id)).font(line).color(t.text);
+            // Small and in the accent colour, so it cannot be taken for the content.
+            let label = entry.description.is_some().then(|| {
+                let shown: String = match on {
+                    true => entry.label.clone(),
+                    // Beside the content it must leave room for it.
+                    false if entry.label.chars().count() > 32 => entry.label.chars().take(31).chain(['\u{2026}']).collect(),
+                    false => entry.label.clone(),
+                };
+                text(shown).key(format!("label-{}", entry.id)).font(tok::TextStyle::new(10.0, 600.0).lh(13.0)).color(accent)
+            });
+            lines = match label {
+                Some(label) if on => lines.child(label.truncate()).child(content),
+                Some(label) => lines.child(row().w_full().gap(6.0).center_y().child(label).child(content.grow(1.0).min_w(0.0))),
+                None => lines.child(content),
+            };
             // The digit that pastes this card with Ctrl or Cmd.
             if index < 9 {
                 meta = meta.child(
@@ -887,22 +899,18 @@ fn confirm_view(question: &'static str, dark: bool) -> El {
         .child(text("Enter: delete \u{b7} Esc: cancel").font(type_::BODY).color(t.text_secondary))
 }
 
-/// The entry count, the keys, and where the paste stack is pasted from.
+/// The entry count and the keys.
 fn footer(s: &Popup) -> El {
     let t = tok::theme(s.dark.get());
-    let (command, outside) = match cfg!(target_os = "macos") {
-        true => ("Cmd", "Cmd+Ctrl+B"),
-        false => ("Ctrl", "your compositor binds"),
-    };
+    let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
     let count = match s.list.entries.len() {
         1 => "1 entry".to_owned(),
         n => format!("{n} entries"),
     };
     let keys = format!("{count} \u{b7} Enter: use \u{b7} {command}+C: copy \u{b7} {command}+L: preview \u{b7} {command}+S: stack");
-    let stack = format!("Paste the stack outside this popup with {outside}");
     let small = tok::TextStyle::new(10.0, 400.0).lh(13.0);
-    let line = |content: String| text(content).font(small).color(t.text_secondary).w_full().truncate();
-    col().h(FOOTER).w_full().px(12.0).py(5.0).child(line(keys)).child(line(stack))
+    let line = text(keys).font(small).color(t.text_secondary).w_full().truncate();
+    col().h(FOOTER).w_full().px(12.0).py(5.0).child(line)
 }
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
@@ -1708,8 +1716,15 @@ mod tests {
         let height = |rt: &Runtime<Popup>, id: i64| rect(rt, &format!("content-{id}"))[3];
         let one_line = height(&rt, long);
         assert_eq!(height(&rt, labelled), one_line);
+        // The newest entry starts selected: its label sits above the content.
+        let place = |rt: &Runtime<Popup>, key: &str| rect(rt, &format!("{key}-{labelled}"));
+        let (label, content) = (place(&rt, "label"), place(&rt, "content"));
+        assert!(label[3] < content[3] && label[1] + label[3] <= content[1]);
         plain(&mut rt, Key::Down);
         settle(&mut rt);
+        // Unselected, the label sits beside it.
+        let (label, content) = (place(&rt, "label"), place(&rt, "content"));
+        assert!(label[0] + label[2] <= content[0] && label[1] < content[1] + content[3]);
         assert_eq!(height(&rt, long), 3.0 * one_line);
         finish(dir, db, rt);
     }
@@ -1748,15 +1763,14 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_counts_entries_and_says_where_the_stack_is_pasted() {
+    fn the_footer_counts_entries_and_keeps_to_the_key_hints() {
         let (dir, db, rt) = start("footer", |db| {
             db.insert_item("alpha".into(), None).unwrap();
             db.insert_item("beta".into(), None).unwrap();
         });
         let shown = texts(&rt);
         assert!(shown.iter().any(|t| t.starts_with("2 entries \u{b7} ")));
-        let outside = if cfg!(target_os = "macos") { "Cmd+Ctrl+B" } else { "compositor binds" };
-        assert!(shown.iter().any(|t| t.contains("outside this popup") && t.contains(outside)));
+        assert!(!shown.iter().any(|t| t.contains("outside this popup")));
         finish(dir, db, rt);
     }
 }
