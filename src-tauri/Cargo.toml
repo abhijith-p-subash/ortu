@@ -61,7 +61,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"
 # distros, so linking it would tie the Linux build to the build machine.
 enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
 # Only System::boot_time() is used — disable default components (disk/net/process).
-sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 base64 = "0.22"
 urlencoding = "2.1"
 # Decodes stored images to put them back on the clipboard.
