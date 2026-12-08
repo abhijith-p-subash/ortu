@@ -524,7 +524,7 @@ impl ClipboardDB {
              JOIN item_groups ig ON h.id = ig.item_id
              JOIN groups g ON ig.group_id = g.id
              WHERE g.name = ?1
-             ORDER BY h.created_at DESC",
+             ORDER BY h.created_at DESC, h.id DESC",
         )?;
 
         let rows: Vec<(String, Option<String>)> = stmt
@@ -579,7 +579,7 @@ impl ClipboardDB {
         let mut stmt = conn.prepare(
             "SELECT h.raw_content, h.description
              FROM history h
-             ORDER BY h.created_at DESC",
+             ORDER BY h.created_at DESC, h.id DESC",
         )?;
 
         let rows: Vec<(String, Option<String>)> = stmt
@@ -824,7 +824,7 @@ impl ClipboardDB {
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
                          WHERE {typed} AND h.content_type = 'text' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
-                         ORDER BY h.is_permanent DESC, h.created_at DESC
+                         ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
                          LIMIT 100"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
@@ -833,7 +833,7 @@ impl ClipboardDB {
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
                          WHERE {typed} AND h.content_type = 'image' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
-                         ORDER BY h.is_permanent DESC, h.created_at DESC
+                         ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
                          LIMIT 100"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
@@ -842,7 +842,7 @@ impl ClipboardDB {
                         "SELECT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
                          WHERE {typed} AND h.content_type = 'files' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
-                         ORDER BY h.is_permanent DESC, h.created_at DESC
+                         ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
                          LIMIT 100"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
@@ -860,7 +860,7 @@ impl ClipboardDB {
                             OR h.raw_content LIKE 'https://%'
                             OR h.raw_content LIKE 'ftp://%'
                          ) AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
-                         ORDER BY h.is_permanent DESC, h.created_at DESC
+                         ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
                          LIMIT 100"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
@@ -873,7 +873,7 @@ impl ClipboardDB {
                          WHERE g.name = ?1
                            AND ((COALESCE(h.is_sensitive, 0) = 0 AND h.raw_content LIKE ?2)
                                 OR COALESCE(h.description, '') LIKE ?2)
-                         ORDER BY h.is_permanent DESC, h.created_at DESC
+                         ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
                          LIMIT 1000",
                     )?;
                     rows = stmt.query(params![group_name, search_pattern])?;
@@ -897,7 +897,7 @@ impl ClipboardDB {
                                     JOIN groups g ON ig.group_id = g.id
                                     WHERE ig.item_id = history.id AND g.name LIKE ?2
                                 ))
-                             ORDER BY is_permanent DESC, created_at DESC
+                             ORDER BY is_permanent DESC, created_at DESC, id DESC
                              LIMIT 500"
                         ))?;
                         rows = stmt.query(params![fts, pattern])?;
@@ -916,7 +916,7 @@ impl ClipboardDB {
                                     JOIN groups g ON ig.group_id = g.id
                                     WHERE ig.item_id = history.id AND g.name LIKE ?1
                                 ))
-                             ORDER BY is_permanent DESC, created_at DESC
+                             ORDER BY is_permanent DESC, created_at DESC, id DESC
                              LIMIT 500"
                         ))?;
                         rows = stmt.query(params![pattern])?;
@@ -928,7 +928,7 @@ impl ClipboardDB {
                 "SELECT id, content_type, raw_content, category, is_permanent, created_at, description, COALESCE(is_manual, 0), COALESCE(is_sensitive, 0)
                  FROM history
                  WHERE {visible}
-                 ORDER BY is_permanent DESC, created_at DESC
+                 ORDER BY is_permanent DESC, created_at DESC, id DESC
                  LIMIT 100"
             ))?;
             rows = stmt.query([])?;
@@ -1860,6 +1860,23 @@ mod tests {
             let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
             bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
         })
+    }
+
+    #[test]
+    fn entries_of_the_same_second_are_listed_newest_first() {
+        let (dir, db) = on_disk("order");
+        let ids: Vec<i64> = (0..5).map(|n| db.insert_item(format!("order {n}"), None).unwrap()).collect();
+        for id in &ids {
+            db.add_to_group(*id, "Work".into()).unwrap();
+        }
+        db.conn.lock().unwrap().execute("UPDATE history SET created_at = '2026-01-01 00:00:00'", []).unwrap();
+        let newest_first: Vec<i64> = ids.iter().rev().copied().collect();
+        for search in [None, Some("order".to_owned()), Some("category:Work".to_owned())] {
+            let listed: Vec<i64> = db.get_history(search.clone()).unwrap().iter().map(|i| i.id).collect();
+            assert_eq!(listed, newest_first, "{search:?}");
+        }
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
