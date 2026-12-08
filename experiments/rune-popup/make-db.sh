@@ -2,8 +2,9 @@
 # Builds the prototype database from the live one, opened read-only.
 # Sensitive entries and members of secure groups are never copied.
 set -eu
-live="${1:-$HOME/.local/share/com.ortu.clipboard/ortu.db}"
-out="${2:-$HOME/.local/share/ortu-rune-proto/proto.db}"
+# Takes no arguments: the output is deleted first, so its path must never come from outside.
+live="$HOME/.local/share/com.ortu.clipboard/ortu.db"
+out="$HOME/.local/share/ortu-rune-proto/proto.db"
 mkdir -p "$(dirname "$out")"
 chmod 700 "$(dirname "$out")"
 rm -f "$out"
