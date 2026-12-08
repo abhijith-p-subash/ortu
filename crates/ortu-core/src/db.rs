@@ -357,9 +357,11 @@ impl ClipboardDB {
                 "INSERT INTO history_fts(history_fts) VALUES('rebuild');
                  VACUUM;",
             );
-            if clean.is_ok() {
-                Self::empty_write_ahead_log(conn);
-                conn.execute("INSERT INTO app_meta (key, value) VALUES ('fts_scrubbed', '1')", [])?;
+            if clean.is_ok() && Self::empty_write_ahead_log(conn) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('fts_scrubbed', '1')",
+                    [],
+                )?;
             }
         }
 
@@ -367,8 +369,10 @@ impl ClipboardDB {
     }
 
     /// The write-ahead log keeps earlier versions of a page, clear text included.
-    fn empty_write_ahead_log(conn: &Connection) {
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    /// False when another connection kept the log from being emptied.
+    fn empty_write_ahead_log(conn: &Connection) -> bool {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0))
+            .is_ok_and(|busy| busy == 0)
     }
 
     fn open_fallback_connection() -> Result<Connection> {
@@ -470,6 +474,7 @@ impl ClipboardDB {
         // Reclaim image blobs orphaned by the wipe.
         if wiped {
             let _ = Self::prune_orphan_blobs(&conn);
+            Self::empty_write_ahead_log(&conn);
         }
         Ok(wiped)
     }
@@ -1149,6 +1154,7 @@ impl ClipboardDB {
             "UPDATE history SET raw_content = ?1, description = ?2 WHERE id = ?3",
             params![content, description, id],
         )?;
+        Self::empty_write_ahead_log(&conn);
         Ok(())
     }
 
@@ -1317,10 +1323,12 @@ impl ClipboardDB {
                  WHERE ig.item_id = history.id AND g.is_system = 0
              )";
 
+        let mut removed = 0;
+
         // Age-based: delete ephemeral items older than N days (0 = keep forever).
         if let Some(days) = get_int("retention_days") {
             if days > 0 {
-                conn.execute(
+                removed += conn.execute(
                     &format!(
                         "DELETE FROM history
                          WHERE {not_curated}
@@ -1334,7 +1342,7 @@ impl ClipboardDB {
         // Count-based: keep only the newest N ephemeral items (0 = unlimited).
         if let Some(max) = get_int("retention_max_items") {
             if max > 0 {
-                conn.execute(
+                removed += conn.execute(
                     &format!(
                         "DELETE FROM history
                          WHERE {not_curated}
@@ -1356,6 +1364,9 @@ impl ClipboardDB {
         }
 
         let _ = Self::prune_orphan_blobs(&conn);
+        if removed > 0 {
+            Self::empty_write_ahead_log(&conn);
+        }
         Ok(())
     }
 
@@ -1796,6 +1807,9 @@ impl ClipboardDB {
         }
 
         tx.commit()?;
+        if mode == "replace" {
+            Self::empty_write_ahead_log(&conn);
+        }
         Ok(())
     }
 
@@ -1869,6 +1883,49 @@ mod tests {
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!leaked, "clear text left on disk");
+    }
+
+    /// Runs `remove` over an entry already written to the database file.
+    fn leaves_clear_text(name: &str, remove: impl FnOnce(&ClipboardDB, i64)) -> bool {
+        let (dir, db) = on_disk(name);
+        let id = labelled(&db, "text", "zebrafish passphrase", "label");
+        ClipboardDB::empty_write_ahead_log(&db.conn.lock().unwrap());
+        remove(&db, id);
+        let leaked = holds(&dir, "zebrafish");
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+        leaked
+    }
+
+    #[test]
+    fn editing_an_entry_leaves_no_old_text_on_disk() {
+        assert!(!leaves_clear_text("edit", |db, id| {
+            db.update_item(id, "replacement".to_string(), None).unwrap();
+        }));
+    }
+
+    #[test]
+    fn retention_leaves_no_clear_text_on_disk() {
+        assert!(!leaves_clear_text("retention", |db, _| {
+            labelled(db, "text", "newer entry", "other");
+            db.set_setting("retention_max_items", "1").unwrap();
+            db.prune_expired().unwrap();
+        }));
+    }
+
+    #[test]
+    fn the_reboot_wipe_leaves_no_clear_text_on_disk() {
+        assert!(!leaves_clear_text("reboot", |db, _| {
+            db.set_setting("retention_days", "reboot").unwrap();
+            assert!(db.clear_ephemeral_on_boot_change("next-boot").unwrap());
+        }));
+    }
+
+    #[test]
+    fn restoring_over_the_history_leaves_no_clear_text_on_disk() {
+        assert!(!leaves_clear_text("restore", |db, _| {
+            db.restore_from_json(r#"{"version":1,"exported_at":"","history":[],"groups":[]}"#, "replace").unwrap();
+        }));
     }
 
     #[test]
