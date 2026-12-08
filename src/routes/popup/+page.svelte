@@ -193,6 +193,12 @@
       return;
     }
 
+    if ((e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      invoke("reset_popup_size");
+      return;
+    }
+
     const catsShown = currentCategory ? 0 : filteredCategories.length;
     const jump = showGroupSelector === null
       ? jumpTarget(e.key, selectedIndex, history.length + catsShown, pageSize(container))

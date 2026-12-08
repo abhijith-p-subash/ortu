@@ -1030,6 +1030,11 @@ pub fn get_image_thumbnail(app: AppHandle, id: i64) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
+#[tauri::command]
+pub fn reset_popup_size(app: AppHandle) -> Result<(), String> {
+    crate::reset_popup_size(&app)
+}
+
 /// The whole image as a data URL, for the full preview.
 #[tauri::command]
 pub fn get_image(app: AppHandle, id: i64) -> Result<String, String> {

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.2.4] - 2026-12-07
 
+### Changed
+- The quick popup can be resized and reopens at that size; `Ctrl+0` (`⌘0`)
+  restores the default. Tiling Wayland
+  compositors need a window rule to keep it floating (see the README).
+
 ### Added
 - The full preview (`Ctrl+L` or right click) also shows images, with zoom: click for actual size,
   `+`/`-` or `Ctrl`+wheel, `0` to fit.

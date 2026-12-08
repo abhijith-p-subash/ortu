@@ -381,6 +381,7 @@ pub fn run() {
             commands::copy_item_to_clipboard,
             commands::get_image_thumbnail,
             commands::get_image,
+            commands::reset_popup_size,
             commands::get_file_thumbnail,
             commands::set_item_sensitive,
             commands::reveal_item,
@@ -659,15 +660,76 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+const POPUP_MIN_SIZE: (f64, f64) = (400.0, 300.0);
+
+/// Logical size to open the popup at, from the saved `WIDTHxHEIGHT`.
+fn popup_size(saved: Option<&str>) -> (f64, f64) {
+    saved
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
+        .map(|(w, h)| {
+            (
+                w.clamp(POPUP_MIN_SIZE.0, 2000.0),
+                h.clamp(POPUP_MIN_SIZE.1, 1600.0),
+            )
+        })
+        .unwrap_or((550.0, 450.0))
+}
+
+/// Puts the popup back at its default size, centered.
+pub(crate) fn reset_popup_size(app: &tauri::AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("popup") else {
+        return Ok(());
+    };
+    let (width, height) = popup_size(None);
+    let size = tauri::LogicalSize::new(width, height);
+    let fail = |e: tauri::Error| e.to_string();
+
+    // GTK on Wayland ignores a plain resize once the compositor has sized the
+    // window, so pin both limits to the default for a moment.
+    #[cfg(target_os = "linux")]
+    {
+        window.set_min_size(Some(size)).map_err(fail)?;
+        window.set_max_size(Some(size)).map_err(fail)?;
+        let w = window.clone();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(200));
+            let _ = w.set_max_size(None::<tauri::LogicalSize<f64>>);
+            let (min_width, min_height) = POPUP_MIN_SIZE;
+            let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_width, min_height)));
+        });
+    }
+
+    window.set_size(size).map_err(fail)?;
+    center_popup(app, &window);
+    Ok(())
+}
+
+/// Remembers the size the user left the popup at.
+fn save_popup_size(window: &tauri::WebviewWindow) {
+    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        return;
+    };
+    let size = size.to_logical::<f64>(scale);
+    let value = format!("{}x{}", size.width.round(), size.height.round());
+    let _ = window
+        .state::<ClipboardDB>()
+        .set_setting("popup_size", &value);
+}
+
 fn ensure_popup_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window("popup") {
         return Some(window);
     }
 
+    let saved = app.state::<ClipboardDB>().get_setting("popup_size").ok().flatten();
+    let (width, height) = popup_size(saved.as_deref());
+
     let mut builder = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("/popup".into()))
         .title("Ortu Quick Access")
-        .inner_size(550.0, 450.0)
-        .resizable(false)
+        .inner_size(width, height)
+        .min_inner_size(POPUP_MIN_SIZE.0, POPUP_MIN_SIZE.1)
+        .resizable(true)
         .decorations(false)
         .visible(false)
         .always_on_top(true)
@@ -698,6 +760,7 @@ fn ensure_popup_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
             api.prevent_close();
             let _ = w.hide();
         } else if let tauri::WindowEvent::Focused(false) = e {
+            save_popup_size(&w);
             let _ = w.hide();
         }
     });
@@ -1032,5 +1095,19 @@ mod cli_tests {
         assert!(wants_popup(args(&["ortu", "--popup"])));
         assert!(!wants_popup(args(&["ortu"])));
         assert!(!wants_popup(args(&["ortu", "--hidden"])));
+    }
+}
+
+#[cfg(test)]
+mod popup_size_tests {
+    use super::popup_size;
+
+    #[test]
+    fn the_popup_reopens_at_the_saved_size_within_sane_limits() {
+        assert_eq!(popup_size(Some("800x600")), (800.0, 600.0));
+        assert_eq!(popup_size(None), (550.0, 450.0));
+        assert_eq!(popup_size(Some("garbage")), (550.0, 450.0));
+        assert_eq!(popup_size(Some("10x10")), (400.0, 300.0));
+        assert_eq!(popup_size(Some("99999x99999")), (2000.0, 1600.0));
     }
 }

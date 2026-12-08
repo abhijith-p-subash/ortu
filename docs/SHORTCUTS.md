@@ -56,6 +56,7 @@ Bindings are validated as Tauri accelerator strings (e.g.
 | Jump a page / to the ends | `PageUp` / `PageDown`, `Home` / `End` |
 | Preview the whole text | `⌘`/`Ctrl` + `L`, or right click |
 | Quick copy by position | `⌘`/`Ctrl` + `1`–`9` |
+| Restore the default popup size | `⌘`/`Ctrl` + `0` |
 
 Deleting a pinned or grouped entry asks first (`Enter` confirms, `Esc` cancels).
 

@@ -70,6 +70,7 @@ Based on upstream commit
 | Windows theme and other preferences | Lost on every restart | Kept |
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
+| Popup size | Fixed | Resizable and remembered; `Ctrl+0` restores it |
 | Saving an image | Image and entry saved separately | Saved together |
 | Idle CPU with an image copied | Re-read several times a second (macOS aside) | Read only when the clipboard changes |
 | Sidebar labels | Centred | Aligned with their icons |
@@ -193,6 +194,8 @@ Global shortcuts are **rebindable** in Settings. Full reference: **[docs/SHORTCU
 |---------|--------|
 | `ortu` | Show the main window |
 | `ortu --popup` | Open or close the quick popup (starts Ortu if needed) |
+
+The popup can be resized and reopens at that size; `Ctrl+0` (`⌘0`) restores the default. On niri it needs the window rule below to stay floating.
 
 Wayland compositors do not let apps register global shortcuts, so bind the command in the compositor. For [niri](https://github.com/YaLTeR/niri):
 
