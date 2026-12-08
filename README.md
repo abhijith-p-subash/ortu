@@ -71,6 +71,7 @@ Based on upstream commit
 | Sidebar filters | URLs, text, files | URLs, text, images, files |
 | Popup on Linux Wayland | Could render see-through | Opaque window |
 | Copying from the popup without pasting | Only with a setting | `Ctrl+C` |
+| Masked, deleted and edited text | Stays readable inside the database file | Removed from it |
 | Popup size | Fixed | Resizable and remembered; `Ctrl+0` restores it |
 | Saving an image | Image and entry saved separately | Saved together |
 | Idle CPU with an image copied | Re-read several times a second (macOS aside) | Read only when the clipboard changes |
