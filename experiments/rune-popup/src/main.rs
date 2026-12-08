@@ -791,6 +791,11 @@ fn picker_view(picker: &Picker, listing: &Listing, dark: bool) -> El {
     if let Some(error) = &picker.error {
         panel = panel.child(text(error.clone()).key("picker-error").font(type_::BODY).color(accent).wrap());
     }
+    let typed = picker.name.text.trim();
+    if listing.system.iter().any(|g| g.eq_ignore_ascii_case(typed)) {
+        let reserved = format!("\u{201c}{typed}\u{201d} is a built-in group. Choose another name.");
+        panel = panel.child(text(reserved).font(type_::BODY).color(t.text_secondary).wrap());
+    }
     col()
         .key("picker")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -1494,6 +1499,7 @@ mod tests {
         typed(&mut rt, "iMAGES");
         plain(&mut rt, Key::Enter);
         assert!(!texts(&rt).iter().any(|t| t.starts_with("Create") || t.contains("UNIQUE")));
+        assert!(texts(&rt).iter().any(|t| t.ends_with("is a built-in group. Choose another name.")));
         assert!(db.get_categories().unwrap().is_empty());
         finish(dir, db, rt);
     }
