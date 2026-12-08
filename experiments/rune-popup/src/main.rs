@@ -1053,7 +1053,8 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             );
         }
     }
-    let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
+    // A selected card is taller: easing to that would draw its text out of place.
+    let rows = col().key("rows").w_full().growth(GrowthSpec::default()).instant_changes().virtual_rows(
         s.list.len(),
         ROW,
         |s: &Popup, n| s.row_key(n).into(),
@@ -1871,6 +1872,24 @@ mod tests {
         let alpha = id_of(&db, "alpha");
         click(&mut rt, &format!("queue-{alpha}"));
         assert_eq!((rt.state.stack.clone(), rt.state.selected()), (vec![alpha], Some(alpha)));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn moving_the_selection_lands_at_once() {
+        let (dir, db, mut rt) = start("instant-move", |db| {
+            for text in ["one\ntwo\nthree", "four\nfive\nsix"] {
+                let id = db.insert_item(text.into(), None).unwrap();
+                db.update_item(id, text.into(), Some("My label".into())).unwrap();
+            }
+        });
+        settle(&mut rt);
+        let shown = |rt: &Runtime<Popup>| rt.elements().into_iter().filter_map(|e| e.text.map(|t| (t, e.rect))).collect::<Vec<_>>();
+        plain(&mut rt, Key::Down);
+        rt.frame(1.0 / 60.0);
+        let first = shown(&rt);
+        settle(&mut rt);
+        assert_eq!(first, shown(&rt));
         finish(dir, db, rt);
     }
 
