@@ -24,6 +24,11 @@ pub enum Preview {
     Text(String),
 }
 
+/// A files entry stores a JSON array of paths.
+fn file_paths(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_else(|_| vec![raw.to_owned()])
+}
+
 impl From<ClipboardItem> for Entry {
     fn from(item: ClipboardItem) -> Self {
         // Sensitive content is never shown, so none of it is kept.
@@ -31,16 +36,22 @@ impl From<ClipboardItem> for Entry {
             Preview::Sealed
         } else if item.content_type == "image" {
             Preview::Image
+        } else if item.content_type == "files" {
+            Preview::Text(file_paths(&item.raw_content).join("\n"))
         } else {
             Preview::Text(item.raw_content.clone())
         };
+        let names = (item.content_type == "files").then(|| {
+            let name = |path: &String| path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+            file_paths(&item.raw_content).iter().map(name).collect::<Vec<_>>().join(", ")
+        });
         let image = (preview == Preview::Image).then(|| item.raw_content.clone());
         let description = item.description.filter(|d| !d.is_empty());
         let shown = match (&description, &preview) {
             (Some(description), _) => description,
             (None, Preview::Sealed) => "••••••••",
             (None, Preview::Image) => "Image",
-            (None, Preview::Text(text)) => text,
+            (None, Preview::Text(text)) => names.as_deref().unwrap_or(text),
         };
         let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
         Entry {
@@ -58,6 +69,13 @@ impl From<ClipboardItem> for Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_entries_show_names_in_the_list_and_paths_in_the_preview() {
+        let entry = Entry::from(item("files", r#"["/a/report.pdf","/b/photo.png"]"#, None, false));
+        assert_eq!(entry.label, "report.pdf, photo.png");
+        assert_eq!(entry.preview, Preview::Text("/a/report.pdf\n/b/photo.png".to_owned()));
+    }
 
     fn item(content_type: &str, raw: &str, description: Option<&str>, sensitive: bool) -> ClipboardItem {
         ClipboardItem {

@@ -11,6 +11,7 @@ use ortu_core::db::ClipboardDB;
 pub struct Host {
     pub db: Arc<ClipboardDB>,
     pub data_dir: PathBuf,
+    pub paused: Arc<AtomicBool>,
 }
 
 impl CaptureHost for Host {
@@ -26,6 +27,6 @@ impl CaptureHost for Host {
     fn updated(&self) {}
 
     fn paused(&self) -> Option<Arc<AtomicBool>> {
-        None
+        Some(self.paused.clone())
     }
 }

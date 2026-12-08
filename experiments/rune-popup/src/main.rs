@@ -7,6 +7,7 @@
 mod browse;
 mod capture;
 mod entry;
+mod tray;
 
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -14,11 +15,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ortu_core::db::ClipboardDB;
 use ortu_core::{crypto, paste};
 use rune::tok::{self, type_};
+use rune::Tray;
 use rune::{
     App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Image, ImageCache, KeyEvent, ScrollSpec,
     SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
@@ -41,6 +44,9 @@ struct Popup {
     /// Thumbnails, one for each of `list.entries`.
     thumbs: Vec<Option<Image>>,
     cache: Option<ImageCache>,
+    /// Shared with the capture loop.
+    paused: Arc<AtomicBool>,
+    tray: Option<Tray>,
     query: TextEdit,
     /// The open group.
     group: Option<String>,
@@ -63,6 +69,16 @@ struct Shown {
 }
 
 impl Popup {
+    fn toggle_pause(&mut self) {
+        let paused = !self.paused.fetch_xor(true, Ordering::Relaxed);
+        if let Err(e) = self.db.set_setting("capture_paused", if paused { "1" } else { "0" }) {
+            eprintln!("cannot remember the pause: {e}");
+        }
+        if let Some(tray) = &self.tray {
+            tray::refresh(tray, paused);
+        }
+    }
+
     /// Resets the popup, as each opening of it does.
     fn refresh(&mut self) {
         self.query.clear();
@@ -486,6 +502,11 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
     // Ahead of the search field, which keeps the keys this leaves.
     app.on_key_capture(Popup::key)
         .init(move || Popup {
+            // A user who paused capture for privacy stays paused after a restart.
+            paused: Arc::new(AtomicBool::new(
+                db.get_setting("capture_paused").ok().flatten().as_deref() == Some("1"),
+            )),
+            tray: None,
             data_dir,
             db,
             list: Listing::default(),
@@ -536,7 +557,9 @@ fn main() {
             ortu_core::clipboard::start_listener(capture::Host {
                 db: s.db.clone(),
                 data_dir: s.data_dir.clone(),
+                paused: s.paused.clone(),
             });
+            s.tray = tray::start(s.me.clone(), s.paused.load(Ordering::Relaxed));
             listen(s.me.clone());
         };
         let app = popup_app(data_dir, db, Some(setup));

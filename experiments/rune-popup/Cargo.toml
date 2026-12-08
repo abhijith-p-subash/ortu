@@ -10,6 +10,9 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
 ortu-core = { path = "../../crates/ortu-core" }
+# Both already built for ortu-core: tray icon pixels and file entry paths.
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }

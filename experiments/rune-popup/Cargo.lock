@@ -2535,8 +2535,10 @@ dependencies = [
 name = "ortu-rune-popup"
 version = "0.0.0"
 dependencies = [
+ "image",
  "ortu-core",
  "rune",
+ "serde_json",
 ]
 
 [[package]]
