@@ -64,6 +64,16 @@ pub fn plaintext(
     }
 }
 
+/// Whether macOS lets this process send keystrokes to other applications.
+#[cfg(target_os = "macos")]
+pub fn accessibility_trusted() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+    }
+    unsafe { AXIsProcessTrusted() }
+}
+
 /// Gives the keyboard back to the application used before this one. Must run on
 /// the main thread.
 #[cfg(target_os = "macos")]

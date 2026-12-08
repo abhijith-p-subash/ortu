@@ -78,6 +78,12 @@ impl Popup {
         tx.close_window();
         #[cfg(target_os = "macos")]
         paste::hide_application();
+        #[cfg(target_os = "macos")]
+        if !paste::accessibility_trusted() {
+            return eprintln!(
+                "copied, not pasted: allow this program in System Settings -> Privacy & Security -> Accessibility"
+            );
+        }
         let db = self.db.clone();
         std::thread::spawn(move || {
             // Give the system time to focus the previous window.
@@ -90,8 +96,8 @@ impl Popup {
 
     fn open(&mut self) {
         self.refresh();
-        self.me.show();
-        self.me.focus();
+        // `open` also activates the app, which stays hidden after a paste on macOS.
+        self.me.open();
     }
 }
 
