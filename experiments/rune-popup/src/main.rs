@@ -1,8 +1,10 @@
 //! Experimental Rune version of Ortu's quick popup, over `ortu-core`. Linux and macOS.
 //!
-//! `ortu-rune-popup [data-dir]` starts resident and shows the popup; `ortu-rune-popup --show`
-//! asks the running instance to show it again. On macOS Cmd+Ctrl+V does the same.
+//! `ortu-rune-popup [data-dir]` starts resident, records the clipboard and shows the popup;
+//! `ortu-rune-popup --show` asks the running instance to show it again. On macOS Cmd+Ctrl+V does
+//! the same.
 
+mod capture;
 mod entry;
 
 use std::io::{Read, Write};
@@ -188,6 +190,8 @@ fn listen(me: AppHandle<Popup>) {
     };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            // A client that never writes must not block later requests.
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let mut command = String::new();
             if stream.take(16).read_to_string(&mut command).is_err() {
                 continue;
@@ -210,8 +214,13 @@ fn main() {
         }
         return;
     }
+    // A second instance would record every copy twice and take over the socket.
+    if UnixStream::connect(socket_path()).and_then(|mut s| s.write_all(b"show")).is_ok() {
+        eprintln!("already running: asked it to show the popup");
+        return;
+    }
     let data_dir = arg.map(PathBuf::from).unwrap_or_else(default_data_dir);
-    // A copy made by make-db.sh, never the live Ortu data.
+    // Its own data, seeded by make-db.sh: never the live Ortu database.
     let db = match ClipboardDB::open(Some(&data_dir)) {
         Ok(db) => Arc::new(db),
         Err(e) => {
@@ -225,6 +234,10 @@ fn main() {
             setup: Some(|s: &mut Popup, waker: Waker| {
                 s.cache = Some(ImageCache::new(waker));
                 s.refresh();
+                ortu_core::clipboard::start_listener(capture::Host {
+                    db: s.db.clone(),
+                    data_dir: s.data_dir.clone(),
+                });
                 listen(s.me.clone());
             }),
             ..AppSpec::new("Ortu Rune popup", (550.0, 450.0), || unreachable!(), view)
