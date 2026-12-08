@@ -24,6 +24,8 @@ pub struct Context {
     pub selection: bool,
     /// The key is being held down.
     pub repeat: bool,
+    /// The full preview shows an image, which can be zoomed.
+    pub image: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -34,6 +36,9 @@ pub enum Move {
     PageDown,
     Home,
     End,
+    /// Sideways, in the full preview only.
+    Left,
+    Right,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,6 +52,12 @@ pub enum Action {
     Preview,
     ClosePreview,
     Scroll(Move),
+    /// Multiply the image's scale by this.
+    Zoom(f32),
+    /// Fit the image to the window again.
+    ZoomFit,
+    /// Choose a type filter, or drop it.
+    Filter(&'static str),
     Delete,
     Confirm,
     Cancel,
@@ -66,6 +77,12 @@ pub enum Action {
 
 /// What a key does; `None` leaves it to the search field.
 pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
+    if cx.mode == Mode::Preview
+        && cx.image
+        && let Some(zoom) = zoom_key(ev)
+    {
+        return Some(zoom);
+    }
     let mods = ev.mods;
     // The character of a Ctrl or Cmd chord. macOS reports Control chords as text, and Alt with
     // Ctrl is AltGr. Shift is not part of any of these shortcuts; Caps Lock does not matter.
@@ -110,6 +127,8 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
             (Key::Escape, _) => Action::ClosePreview,
             (Key::Enter, _) => Action::Activate,
             (_, Some(to)) => Action::Scroll(to),
+            (Key::Left, _) => Action::Scroll(Move::Left),
+            (Key::Right, _) => Action::Scroll(Move::Right),
             _ if chord == Some('l') => Action::ClosePreview,
             _ => Action::Ignore,
         }),
@@ -129,12 +148,45 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
                     'l' => Some(Action::Preview),
                     'p' => Some(Action::Pin),
                     's' => Some(Action::Stack),
+                    // Holding the key must not flicker the filter.
+                    't' | 'i' | 'f' if cx.repeat => Some(Action::Ignore),
+                    't' => Some(Action::Filter("text")),
+                    'i' => Some(Action::Filter("images")),
+                    'f' => Some(Action::Filter("files")),
                     c @ '1'..='9' => Some(Action::UseNth(c as usize - '1' as usize)),
                     _ => None,
                 },
             }
         }
     }
+}
+
+pub const ZOOM_IN: f32 = 1.25;
+pub const ZOOM_OUT: f32 = 0.8;
+
+/// A zoom key of the image preview. They arrive as typed text, Shift or not, the numeric pad
+/// included; with Ctrl or Cmd they are other shortcuts.
+fn zoom_key(ev: &KeyEvent) -> Option<Action> {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.logo {
+        return None;
+    }
+    let Key::Text(typed) = &ev.key else { return None };
+    match typed.as_str() {
+        "+" | "=" => Some(Action::Zoom(ZOOM_IN)),
+        "-" => Some(Action::Zoom(ZOOM_OUT)),
+        "0" => Some(Action::ZoomFit),
+        _ => None,
+    }
+}
+
+/// The scale over real pixels at which an image fits in `room`, never above its own size.
+pub fn fit_scale(image: (f32, f32), room: (f32, f32)) -> f32 {
+    (room.0 / image.0).min(room.1 / image.1).min(1.0)
+}
+
+/// The scale after zooming by `factor`.
+pub fn zoomed(scale: f32, factor: f32) -> f32 {
+    (scale * factor).clamp(0.1, 8.0)
 }
 
 /// The selection after a move over `total` rows.
@@ -149,6 +201,7 @@ pub fn moved(index: usize, total: usize, page: usize, to: Move) -> usize {
         Move::PageDown => (index + page).min(last),
         Move::Home => 0,
         Move::End => last,
+        Move::Left | Move::Right => index,
     }
 }
 
@@ -299,7 +352,7 @@ mod tests {
     use rune::Mods;
 
     const LIST: Context =
-        Context { mode: Mode::List, in_group: false, query_empty: true, selection: false, repeat: false };
+        Context { mode: Mode::List, in_group: false, query_empty: true, selection: false, repeat: false, image: false };
 
     fn none() -> Mods {
         Mods::default()

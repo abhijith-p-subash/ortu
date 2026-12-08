@@ -7,6 +7,8 @@ use ortu_core::db::ClipboardItem;
 pub struct Entry {
     pub id: i64,
     pub label: String,
+    /// The content as a card shows it, with its line breaks; a mask when sensitive.
+    pub content: String,
     /// Blob hash of an image entry.
     pub image: Option<String>,
     pub preview: Preview,
@@ -68,7 +70,14 @@ impl From<ClipboardItem> for Entry {
             (None, Preview::Text(text)) => names.as_deref().unwrap_or(text),
         };
         let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        // From the preview, so that nothing sensitive can reach a card.
+        let content = match &preview {
+            Preview::Sealed => "••••••••".to_owned(),
+            Preview::Image => "Image".to_owned(),
+            Preview::Text(text) => names.as_deref().unwrap_or(text).trim().chars().take(400).collect(),
+        };
         Entry {
+            content,
             id: item.id,
             // More than a card fits, so that the cut shows as an ellipsis.
             label: line.chars().take(120).collect(),

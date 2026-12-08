@@ -10,6 +10,7 @@
 mod browse;
 mod capture;
 mod entry;
+mod icons;
 mod tray;
 
 use std::cell::Cell;
@@ -27,20 +28,29 @@ use rune::tok::{self, type_};
 use rune::Tray;
 use rune::{MacWindowOptions, QuitResponse};
 use rune::{
-    App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Image, ImageCache, KeyEvent, ScrollSpec,
-    SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
+    App, AppHandle, AppSpec, Color, Cursor, Cx, El, GrowthSpec, Icon, Image, ImageCache, KeyEvent, ScrollSpec,
+    SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
 
 use browse::{Action, Choice, Context, Listing, Mode, Move, Request};
 use entry::Preview;
 
-/// A card and the space under it.
+/// A card and the space under it. The selected card may be taller.
 const ROW: f32 = 66.0;
 const CARD: f32 = 60.0;
+/// A line of a card's label or content.
+const CARD_LINE: f32 = 18.0;
+/// The entry count and the key hints under the list.
+const FOOTER: f32 = 36.0;
+/// The full preview: its title bar, its footer and the space around its body.
+const PREVIEW_TITLE: f32 = 36.0;
+const PREVIEW_FOOTER: f32 = 36.0;
+const PREVIEW_PADDING: f32 = 12.0;
 const SIZE: (f32, f32) = browse::DEFAULT_SIZE;
 const HEADER: f32 = 56.0;
-/// Type filters next to the search: label and the name the history search knows.
-const KINDS: [(&str, &str); 3] = [("Text", "text"), ("Images", "images"), ("Files", "files")];
+/// Type filters next to the search: icon, name and the one the history search knows.
+const KINDS: [(&Icon, &str, &str); 3] =
+    [(&icons::TEXT, "Text", "text"), (&icons::IMAGES, "Images", "images"), (&icons::FILES, "Files", "files")];
 const LIST_PADDING: f32 = 6.0;
 /// The paste stack banner, shown while something is queued.
 const BANNER: f32 = 30.0;
@@ -93,9 +103,30 @@ struct Shown {
     id: i64,
     title: String,
     content: Preview,
-    image: Option<Image>,
-    /// How far down it is scrolled.
-    offset: Rc<Cell<f32>>,
+    image: Option<Picture>,
+    /// The image's scale over its real pixels; `None` fits it to the window.
+    zoom: Option<f32>,
+    /// How far right and down it is scrolled.
+    offset: Rc<Cell<[f32; 2]>>,
+}
+
+/// The image of the open preview.
+struct Picture {
+    /// Missing when nothing can decode it, as in a headless run.
+    pixels: Option<Image>,
+    /// Its real width and height.
+    size: (f32, f32),
+}
+
+/// The scale an image preview is drawn at in a window of this size.
+fn scale_of(zoom: Option<f32>, image: (f32, f32), window: (f32, f32)) -> f32 {
+    zoom.unwrap_or_else(|| browse::fit_scale(image, preview_room(window)))
+}
+
+/// What the preview body leaves for its content.
+fn preview_room(window: (f32, f32)) -> (f32, f32) {
+    let chrome = PREVIEW_TITLE + PREVIEW_FOOTER + 2.0;
+    (window.0 - 2.0 * PREVIEW_PADDING, window.1 - chrome - 2.0 * PREVIEW_PADDING)
 }
 
 impl Popup {
@@ -283,7 +314,7 @@ impl Popup {
 
     fn list_height(&self) -> f32 {
         let banner = if self.stack.is_empty() { 0.0 } else { BANNER };
-        self.size.get().1 - HEADER - 1.0 - banner - 2.0 * LIST_PADDING
+        self.size.get().1 - HEADER - 1.0 - banner - FOOTER - 1.0 - 2.0 * LIST_PADDING
     }
 
     fn reveal(&self, tx: &mut Tx) {
@@ -319,6 +350,7 @@ impl Popup {
             query_empty: self.query.text.is_empty(),
             selection: from != to,
             repeat: tx.key_repeat(),
+            image: self.preview.as_ref().is_some_and(|p| p.image.is_some()),
         };
         let Some(action) = browse::action(ev, cx) else { return false };
         match action {
@@ -327,8 +359,11 @@ impl Popup {
                 self.picked = browse::moved(self.picked, self.list.len(), page, to);
                 self.reveal(tx);
             }
-            Action::Activate => match self.preview.take() {
-                Some(shown) => self.use_entry(shown.id, tx),
+            Action::Activate => match self.preview.as_ref().map(|p| p.id) {
+                Some(id) => {
+                    self.close_preview();
+                    self.use_entry(id, tx);
+                }
                 None => self.activate(tx),
             },
             Action::UseNth(n) => {
@@ -345,8 +380,16 @@ impl Popup {
                 }
             }
             Action::Preview => self.open_preview(),
-            Action::ClosePreview => self.preview = None,
+            Action::ClosePreview => self.close_preview(),
             Action::Scroll(to) => self.scroll_preview(to, tx),
+            Action::Zoom(factor) => self.zoom_by(factor),
+            Action::ZoomFit => self.set_zoom(None),
+            // A group shows every type: the filters are not on screen there.
+            Action::Filter(kind) => {
+                if self.group.is_none() {
+                    self.filter(kind, tx);
+                }
+            }
             Action::Delete => self.delete(tx),
             Action::Confirm => {
                 if let Some((id, _)) = self.deleting.take() {
@@ -462,26 +505,63 @@ impl Popup {
         let image = (entry.preview == Preview::Image)
             .then(|| self.db.get_item_image(entry.id).ok())
             .flatten()
-            .and_then(|png| Some(self.cache.as_ref()?.load(png)));
+            .and_then(|png| {
+                let reader = image::ImageReader::new(std::io::Cursor::new(&png)).with_guessed_format().ok()?;
+                let (width, height) = reader.into_dimensions().ok()?;
+                let pixels = self.cache.as_ref().map(|cache| cache.load(png));
+                Some(Picture { pixels, size: (width.max(1) as f32, height.max(1) as f32) })
+            });
         self.preview = Some(Shown {
             id: entry.id,
             title: entry.description.clone().unwrap_or_else(|| "Preview".to_owned()),
             content: entry.preview.clone(),
             image,
+            zoom: None,
             offset: Rc::default(),
         });
+        // Typing must reach the preview's keys, not an input method of the search field.
+        self.query.focused = false;
+    }
+
+    fn close_preview(&mut self) {
+        self.preview = None;
+        self.query.focused = true;
+    }
+
+    fn set_zoom(&mut self, zoom: Option<f32>) {
+        if let Some(shown) = &mut self.preview {
+            shown.zoom = zoom;
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
+        let window = self.size.get();
+        let Some(shown) = &mut self.preview else { return };
+        let Some(picture) = &shown.image else { return };
+        shown.zoom = Some(browse::zoomed(scale_of(shown.zoom, picture.size, window), factor));
+    }
+
+    /// A click on the image goes to its real size, and back to fitting.
+    fn toggle_zoom(&mut self) {
+        let fits = self.preview.as_ref().is_some_and(|p| p.zoom.is_none());
+        self.set_zoom(fits.then_some(1.0));
     }
 
     fn scroll_preview(&self, to: Move, tx: &mut Tx) {
         let Some(shown) = &self.preview else { return };
-        let y = shown.offset.get();
+        let [x, y] = shown.offset.get();
         match to {
             Move::Up => tx.scroll_to_y(PREVIEW_BODY, (y - LINE).max(0.0)),
             Move::Down => tx.scroll_to_y(PREVIEW_BODY, y + LINE),
+            Move::Left => tx.scroll_to_x(PREVIEW_BODY, (x - LINE).max(0.0)),
+            Move::Right => tx.scroll_to_x(PREVIEW_BODY, x + LINE),
             Move::PageUp => tx.scroll_page(PREVIEW_BODY, -1),
             Move::PageDown => tx.scroll_page(PREVIEW_BODY, 1),
-            Move::Home => tx.scroll_to_y(PREVIEW_BODY, 0.0),
-            Move::End => tx.scroll_to_bottom_instant(PREVIEW_BODY),
+            Move::Home => tx.scroll_to(PREVIEW_BODY, 0.0, 0.0),
+            Move::End => {
+                tx.scroll_to_x(PREVIEW_BODY, 0.0);
+                tx.scroll_to_bottom_instant(PREVIEW_BODY);
+            }
         }
     }
 
@@ -528,6 +608,19 @@ fn chip(key: String, label: &str, ink: Color, fill: Color) -> El {
         .child(text(label.to_owned()).font(type_::BODY.lh(18.0)).color(ink))
 }
 
+/// A square button holding only an icon, named for assistive technology and on hover.
+fn icon_button(key: String, drawing: &'static Icon, name: &'static str, ink: Color, fill: Color) -> El {
+    row()
+        .key(key)
+        .size(22.0, 22.0)
+        .radius(6.0)
+        .center()
+        .fill(fill)
+        .label(name)
+        .help(name)
+        .child(icon(drawing, 14.0).color(ink))
+}
+
 fn list_row(s: &Popup, n: usize) -> El {
     let dark = s.dark.get();
     let t = tok::theme(dark);
@@ -535,20 +628,24 @@ fn list_row(s: &Popup, n: usize) -> El {
     let on = n == s.picked;
     let mut card = row()
         .w_full()
-        .h(CARD)
+        .min_h(CARD)
+        .py(6.0)
         .px(12.0)
         .gap(10.0)
         .radius(10.0)
         .center_y()
         .fill(if on { accent.alpha(0.22) } else { t.text.alpha(0.04) })
         .border(1.0, if on { accent } else { t.separator });
-    let mut lines = col().grow(1.0).min_w(0.0).gap(4.0);
-    let mut meta = row().gap(8.0).center_y();
-    let mut buttons = row().gap(4.0).center_y();
+    let mut lines = col().grow(1.0).min_w(0.0).gap(2.0);
+    let mut meta = row().gap(6.0).center_y();
+    let mut buttons = row().gap(2.0).center_y();
+    let line = type_::BODY.lh(CARD_LINE);
+    // Time, digit and the like stay out of the way.
+    let small = tok::TextStyle::new(10.0, 400.0).lh(12.0);
     match s.list.offered.get(n) {
         Some(group) => {
-            lines = lines.child(text(group.clone()).font(type_::BODY).color(t.text).truncate());
-            meta = meta.child(text("Group").font(type_::BODY.lh(18.0)).color(t.text_secondary));
+            lines = lines.child(text(group.clone()).font(line).color(t.text).truncate());
+            meta = meta.child(text("Group").font(small).color(t.text_secondary));
         }
         None => {
             let index = n - s.list.offered.len();
@@ -560,43 +657,62 @@ fn list_row(s: &Popup, n: usize) -> El {
                 s.picked = n;
                 s.open_preview();
             });
-            lines = lines.child(text(entry.label.clone()).font(type_::BODY).color(t.text).truncate());
+            if entry.description.is_some() {
+                lines = lines.child(text(entry.label.clone()).font(type_::TITLE.lh(CARD_LINE)).color(t.text).truncate());
+            }
+            // The selected card shows more of the content.
+            let content = if on {
+                text(entry.content.clone()).wrap().max_lines(3)
+            } else {
+                text(entry.content.split_whitespace().take(60).collect::<Vec<_>>().join(" ")).truncate()
+            };
+            lines = lines.child(content.key(format!("content-{}", entry.id)).font(line).color(t.text));
             // The digit that pastes this card with Ctrl or Cmd.
             if index < 9 {
-                meta = meta.child(chip(format!("digit-{}", entry.id), &(index + 1).to_string(), t.text_secondary, t.text.alpha(0.08)));
+                meta = meta.child(
+                    row()
+                        .key(format!("digit-{}", entry.id))
+                        .px(4.0)
+                        .radius(3.0)
+                        .fill(t.text.alpha(0.08))
+                        .child(text((index + 1).to_string()).font(small).color(t.text_secondary)),
+                );
             }
-            meta = meta.child(text(entry.time.clone()).font(type_::BODY.lh(18.0)).color(t.text_secondary));
-            let (pin, fill) = match entry.pinned {
-                true => ("Pinned", accent.alpha(0.25)),
-                false => ("Pin", Color::TRANSPARENT),
+            meta = meta.child(text(entry.time.clone()).font(small).color(t.text_secondary));
+            let (pin, ink, fill) = match entry.pinned {
+                true => ("Unpin", accent, accent.alpha(0.25)),
+                false => ("Pin", t.text_secondary, Color::TRANSPARENT),
             };
             let id = entry.id;
+            let plain = |key: &str, drawing, name| {
+                icon_button(format!("{key}-{id}"), drawing, name, t.text_secondary, Color::TRANSPARENT)
+            };
             buttons = buttons
-                .child(chip(format!("file-{id}"), "Group", t.text_secondary, Color::TRANSPARENT).on_press_tx(
-                    move |s: &mut Popup, _| {
-                        s.picked = n;
-                        s.open_picker(id);
-                    },
-                ))
-                .child(chip(format!("pin-{}", entry.id), pin, t.text_secondary, fill).on_press_tx(
+                .child(plain("queue", &icons::STACK, "Add to paste stack").on_press_tx(move |s: &mut Popup, _| {
+                    s.picked = n;
+                    s.push_stack(id);
+                }))
+                .child(icon_button(format!("pin-{id}"), &icons::PIN, pin, ink, fill).on_press_tx(
                     move |s: &mut Popup, tx| {
                         s.picked = n;
                         s.pin(tx);
                     },
                 ))
-                .child(chip(format!("delete-{}", entry.id), "\u{d7}", t.text_secondary, Color::TRANSPARENT).on_press_tx(
-                    move |s: &mut Popup, tx| {
-                        s.picked = n;
-                        s.delete(tx);
-                    },
-                ));
+                .child(plain("file", &icons::SAVE, "Save to group").on_press_tx(move |s: &mut Popup, _| {
+                    s.picked = n;
+                    s.open_picker(id);
+                }))
+                .child(plain("delete", &icons::DELETE, "Delete").on_press_tx(move |s: &mut Popup, tx| {
+                    s.picked = n;
+                    s.delete(tx);
+                }));
         }
     }
     let card = card.child(lines.child(meta)).child(buttons).on_press_tx(move |s: &mut Popup, tx| {
         s.picked = n;
         s.activate(tx);
     });
-    col().key(s.row_key(n)).w_full().h(ROW).child(card)
+    col().key(s.row_key(n)).w_full().pb(ROW - CARD).child(card)
 }
 
 fn choice_key(choice: &Choice) -> String {
@@ -673,7 +789,26 @@ fn picker_view(picker: &Picker, groups: &[String], dark: bool) -> El {
         .child(panel.child(list))
 }
 
-fn preview_view(shown: &Shown, dark: bool, height: f32) -> El {
+/// The image at its scale, centred while smaller than the body. A click on it or around it
+/// toggles between fitting and real size.
+fn picture_view(picture: &Picture, zoom: Option<f32>, window: (f32, f32)) -> El {
+    let scale = scale_of(zoom, picture.size, window);
+    let (width, height) = (picture.size.0 * scale, picture.size.1 * scale);
+    let room = preview_room(window);
+    let mut image = el().key("preview-image").size(width, height);
+    if let Some(pixels) = &picture.pixels {
+        image = image.pixels_fit(pixels.pixels(), SurfaceFit::Fit);
+    }
+    col()
+        .key("preview-canvas")
+        .size(width.max(room.0), height.max(room.1))
+        .center()
+        .cursor(if zoom.is_none() { Cursor::ZoomIn } else { Cursor::ZoomOut })
+        .on_press_tx(|s: &mut Popup, _| s.toggle_zoom())
+        .child(image)
+}
+
+fn preview_view(shown: &Shown, dark: bool, window: (f32, f32)) -> El {
     let t = tok::theme(dark);
     let content = match &shown.content {
         Preview::Sealed => text("Encrypted entry: its content is not shown in the preview.")
@@ -682,32 +817,58 @@ fn preview_view(shown: &Shown, dark: bool, height: f32) -> El {
             .wrap(),
         Preview::Text(content) => text(content.clone()).font(type_::BODY.mono()).color(t.text).wrap(),
         Preview::Image => match &shown.image {
-            Some(img) => el().w_full().h(height - 100.0).pixels_fit(img.pixels(), SurfaceFit::Fit),
+            Some(picture) => picture_view(picture, shown.zoom, window),
             None => text("This image could not be loaded.").font(type_::BODY).color(t.text_secondary),
         },
     };
     let offset = shown.offset.clone();
+    let mut body = col()
+        .key(PREVIEW_BODY)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .padding(PREVIEW_PADDING)
+        .on_scroll_offset(move |at| offset.set(at.offset));
+    let mut hint = "Enter: use \u{b7} Esc: back".to_owned();
+    body = if shown.image.is_some() {
+        hint.push_str(" \u{b7} Click: actual size \u{b7} +/\u{2212} or Ctrl+wheel: zoom \u{b7} 0: fit");
+        body.scroll_xy()
+            // Ctrl + wheel and pinches arrive as magnifications, Cmd + wheel as a wheel.
+            .on_magnify(|s: &mut Popup, ev, _| {
+                let factor = match ev.wheel {
+                    // Rune scales 1.2 for each notch; the app zooms 1.25.
+                    true => browse::ZOOM_IN.powf((1.0 + ev.delta).ln() / 1.2_f32.ln()),
+                    false => 1.0 + ev.delta,
+                };
+                if factor.is_finite() && factor > 0.0 {
+                    s.zoom_by(factor);
+                }
+                true
+            })
+            .on_wheel(|s: &mut Popup, ev, _| {
+                if !(ev.mods.cmd || ev.mods.ctrl) {
+                    return false;
+                }
+                // Up zooms in; a trackpad sends many small distances instead of notches.
+                s.zoom_by(browse::ZOOM_IN.powf(ev.ticks.unwrap_or(ev.dy / 100.0)));
+                true
+            })
+    } else {
+        body.scroll(ScrollSpec::default())
+    };
     col()
         .key("preview")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(t.card)
-        .modal(false, |s: &mut Popup| s.preview = None)
-        .on_secondary_press(|s: &mut Popup, _, _| s.preview = None)
-        .child(row().h(36.0).px(16.0).center_y().child(text(shown.title.clone()).font(type_::BODY).color(t.text)))
+        .modal(false, Popup::close_preview)
+        .on_secondary_press(|s: &mut Popup, _, _| s.close_preview())
+        .child(row().h(PREVIEW_TITLE).px(16.0).center_y().child(text(shown.title.clone()).font(type_::BODY).color(t.text)))
         .child(el().h(1.0).w_full().fill(t.separator))
-        .child(
-            col()
-                .key(PREVIEW_BODY)
-                .grow(1.0)
-                .w_full()
-                .padding(12.0)
-                .scroll(ScrollSpec::default())
-                .on_scroll_offset(move |at| offset.set(at.offset[1]))
-                .child(content),
-        )
+        .child(body.child(content))
         .child(el().h(1.0).w_full().fill(t.separator))
-        .child(row().h(30.0).px(16.0).center_y().child(
-            text("Enter: use \u{b7} Esc: back").font(type_::BODY).color(t.text_secondary),
+        .child(row().h(PREVIEW_FOOTER).px(16.0).center_y().child(
+            // Wraps in a narrow window.
+            text(hint).font(tok::TextStyle::new(11.0, 400.0).lh(14.0)).color(t.text_secondary).grow(1.0).min_w(0.0).wrap(),
         ))
 }
 
@@ -724,6 +885,24 @@ fn confirm_view(question: &'static str, dark: bool) -> El {
         .gap(16.0)
         .child(text(question).font(type_::BODY).color(t.text))
         .child(text("Enter: delete \u{b7} Esc: cancel").font(type_::BODY).color(t.text_secondary))
+}
+
+/// The entry count, the keys, and where the paste stack is pasted from.
+fn footer(s: &Popup) -> El {
+    let t = tok::theme(s.dark.get());
+    let (command, outside) = match cfg!(target_os = "macos") {
+        true => ("Cmd", "Cmd+Ctrl+B"),
+        false => ("Ctrl", "your compositor binds"),
+    };
+    let count = match s.list.entries.len() {
+        1 => "1 entry".to_owned(),
+        n => format!("{n} entries"),
+    };
+    let keys = format!("{count} \u{b7} Enter: use \u{b7} {command}+C: copy \u{b7} {command}+L: preview \u{b7} {command}+S: stack");
+    let stack = format!("Paste the stack outside this popup with {outside}");
+    let small = tok::TextStyle::new(10.0, 400.0).lh(13.0);
+    let line = |content: String| text(content).font(small).color(t.text_secondary).w_full().truncate();
+    col().h(FOOTER).w_full().px(12.0).py(5.0).child(line(keys)).child(line(stack))
 }
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
@@ -760,13 +939,15 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let search = row().h(38.0).grow(1.0).min_w(0.0).px(12.0).radius(10.0).center_y().border(1.0, t.separator);
     header = header.child(search.child(field));
     if s.group.is_none() {
-        for (label, kind) in KINDS {
+        for (drawing, name, kind) in KINDS {
             let (ink, fill) = match s.kind == Some(kind) {
                 true => (t.text, accent.alpha(0.25)),
                 false => (t.text_secondary, t.text.alpha(0.06)),
             };
             header = header.child(
-                chip(format!("kind-{kind}"), label, ink, fill).on_press_tx(move |s: &mut Popup, tx| s.filter(kind, tx)),
+                icon_button(format!("kind-{kind}"), drawing, name, ink, fill)
+                    .size(30.0, 30.0)
+                    .on_press_tx(move |s: &mut Popup, tx| s.filter(kind, tx)),
             );
         }
     }
@@ -808,9 +989,9 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
                 ),
         );
     }
-    root = root.child(list);
+    root = root.child(list.min_h(0.0)).child(el().h(1.0).w_full().fill(t.separator)).child(footer(s));
     if let Some(shown) = &s.preview {
-        root = root.child(preview_view(shown, s.dark.get(), s.size.get().1));
+        root = root.child(preview_view(shown, s.dark.get(), s.size.get()));
     }
     if let Some((_, question)) = s.deleting {
         root = root.child(confirm_view(question, s.dark.get()));
@@ -975,7 +1156,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Key, Mods, Runtime};
+    use rune::{Env, Key, MagnifyEvent, Mods, Runtime, WheelEvent};
 
     // Nothing here may press a key that copies or pastes: that would touch the real clipboard.
     fn press(rt: &mut Runtime<Popup>, key: Key, mods: Mods) {
@@ -1275,5 +1456,244 @@ mod tests {
         drop(rt);
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Where the element keyed `key` is drawn: x, y, width and height.
+    fn rect(rt: &Runtime<Popup>, key: &str) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect
+    }
+
+    /// Every piece of text on screen.
+    fn texts(rt: &Runtime<Popup>) -> Vec<String> {
+        rt.elements().into_iter().filter_map(|e| e.text).collect()
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(width, height).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    fn settle(rt: &mut Runtime<Popup>) {
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0);
+        rt.frame(1.0);
+    }
+
+    /// The full preview of an image of this many pixels.
+    fn previewing(name: &str, width: u32, height: u32) -> (PathBuf, Arc<ClipboardDB>, Runtime<Popup>) {
+        let (dir, db, mut rt) = start(name, |db| {
+            db.insert_image("hash", &png(width, height), b"thumb").unwrap();
+        });
+        ctrl(&mut rt, 'l');
+        settle(&mut rt);
+        (dir, db, rt)
+    }
+
+    fn drawn(rt: &Runtime<Popup>) -> (f32, f32) {
+        let [_, _, w, h] = rect(rt, "preview-image");
+        (w.round(), h.round())
+    }
+
+    fn finish(dir: PathBuf, db: Arc<ClipboardDB>, rt: Runtime<Popup>) {
+        drop((rt, db));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn key(rt: &mut Runtime<Popup>, text: &str) {
+        typed(rt, text);
+        settle(rt);
+    }
+
+    #[test]
+    fn an_image_preview_fits_the_window_and_never_upscales() {
+        let (dir, db, rt) = previewing("zoom-fit", 2000, 1000);
+        assert_eq!(drawn(&rt), (526.0, 263.0));
+        finish(dir, db, rt);
+        let (dir, db, rt) = previewing("zoom-small", 100, 50);
+        assert_eq!(drawn(&rt), (100.0, 50.0));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn a_click_toggles_between_fit_and_actual_size() {
+        let (dir, db, mut rt) = previewing("zoom-click", 2000, 1000);
+        click(&mut rt, "preview-canvas");
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (2000.0, 1000.0));
+        click(&mut rt, "preview-canvas");
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (526.0, 263.0));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn plus_minus_and_zero_zoom_from_the_keyboard() {
+        let (dir, db, mut rt) = previewing("zoom-keys", 400, 200);
+        key(&mut rt, "=");
+        assert_eq!(drawn(&rt), (500.0, 250.0));
+        // Shift is how most layouts type "+".
+        press(&mut rt, Key::Text("+".into()), Mods { shift: true, ..Mods::default() });
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (625.0, 313.0));
+        key(&mut rt, "-");
+        assert_eq!(drawn(&rt), (500.0, 250.0));
+        key(&mut rt, "0");
+        assert_eq!(drawn(&rt), (400.0, 200.0));
+        key(&mut rt, &"+".repeat(30));
+        assert_eq!(drawn(&rt), (3200.0, 1600.0));
+        key(&mut rt, &"-".repeat(40));
+        assert_eq!(drawn(&rt), (40.0, 20.0));
+        assert_eq!(rt.state.query.text, "");
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn control_or_command_with_the_wheel_zooms() {
+        let (dir, db, mut rt) = previewing("zoom-wheel", 400, 200);
+        // Rune hands Ctrl + wheel over as a magnification: 1.2 for each notch.
+        rt.pointer_move(275.0, 280.0);
+        rt.magnify_event(MagnifyEvent::new(0.2).wheel(true).at(275.0, 280.0));
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (500.0, 250.0));
+        rt.magnify_event(MagnifyEvent::new(1.0 / 1.2 - 1.0).wheel(true).at(275.0, 280.0));
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (400.0, 200.0));
+        // Command + wheel stays a wheel event.
+        let command = Mods { cmd: true, logo: true, ..Mods::default() };
+        rt.wheel_event(WheelEvent::new(0.0, 100.0).ticks(Some(1.0)).mods(command).at(275.0, 280.0));
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (500.0, 250.0));
+        rt.wheel_event(WheelEvent::new(0.0, -100.0).ticks(Some(-1.0)).at(275.0, 280.0));
+        settle(&mut rt);
+        assert_eq!(drawn(&rt), (500.0, 250.0));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn keys_scroll_a_zoomed_image_both_ways() {
+        let (dir, db, mut rt) = previewing("zoom-scroll", 2000, 1000);
+        click(&mut rt, "preview-canvas");
+        settle(&mut rt);
+        let at = |rt: &Runtime<Popup>| {
+            let [x, y, ..] = rect(rt, "preview-image");
+            (x.round(), y.round())
+        };
+        let (x, y) = at(&rt);
+        let after = |rt: &mut Runtime<Popup>, k: Key| {
+            plain(rt, k);
+            settle(rt);
+            at(rt)
+        };
+        assert_eq!(after(&mut rt, Key::Right), (x - 40.0, y));
+        assert_eq!(after(&mut rt, Key::Down), (x - 40.0, y - 40.0));
+        assert_eq!(after(&mut rt, Key::Left), (x, y - 40.0));
+        assert_eq!(after(&mut rt, Key::Up), (x, y));
+        ctrl(&mut rt, 'j');
+        settle(&mut rt);
+        assert_eq!(at(&rt), (x, y - 40.0));
+        ctrl(&mut rt, 'k');
+        settle(&mut rt);
+        assert_eq!(at(&rt), (x, y));
+        assert!(after(&mut rt, Key::PageDown).1 < y - 100.0);
+        assert_eq!(after(&mut rt, Key::PageUp), (x, y));
+        let end = after(&mut rt, Key::End);
+        assert!(end.1 < y - 400.0);
+        assert_eq!(after(&mut rt, Key::Home), (x, y));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn the_preview_footer_explains_zoom_for_images_only() {
+        let (dir, db, rt) = previewing("zoom-hint", 20, 20);
+        let hint = "Enter: use \u{b7} Esc: back \u{b7} Click: actual size \u{b7} +/\u{2212} or Ctrl+wheel: zoom \u{b7} 0: fit";
+        assert!(texts(&rt).iter().any(|t| t == hint));
+        finish(dir, db, rt);
+        let (dir, db, mut rt) = start("zoom-hint-text", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+        });
+        ctrl(&mut rt, 'l');
+        assert!(texts(&rt).iter().any(|t| t == "Enter: use \u{b7} Esc: back"));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn command_t_i_and_f_toggle_the_type_filters() {
+        let (dir, db, mut rt) = start("kinds", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+        });
+        for (c, kind, rows) in [('t', "text", 1), ('i', "images", 0), ('f', "files", 0)] {
+            ctrl(&mut rt, c);
+            assert_eq!((rt.state.kind, rt.state.list.len()), (Some(kind), rows));
+            ctrl(&mut rt, c);
+            assert_eq!((rt.state.kind, rt.state.list.len()), (None, 1));
+        }
+        assert_eq!(rt.state.query.text, "");
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn a_card_shows_label_and_content_and_the_selected_one_more_lines() {
+        let (dir, db, mut rt) = start("card-text", |db| {
+            db.insert_item("one\ntwo\nthree\nfour".into(), None).unwrap();
+            let id = db.insert_item("body text".into(), None).unwrap();
+            db.update_item(id, "body text".into(), Some("My label".into())).unwrap();
+        });
+        let (long, labelled) = (id_of(&db, "one\ntwo\nthree\nfour"), id_of(&db, "body text"));
+        let shown = texts(&rt);
+        assert!(shown.iter().any(|t| t == "My label") && shown.iter().any(|t| t == "body text"));
+        let height = |rt: &Runtime<Popup>, id: i64| rect(rt, &format!("content-{id}"))[3];
+        let one_line = height(&rt, long);
+        assert_eq!(height(&rt, labelled), one_line);
+        plain(&mut rt, Key::Down);
+        settle(&mut rt);
+        assert_eq!(height(&rt, long), 3.0 * one_line);
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn sensitive_content_is_on_no_card_or_preview() {
+        let (dir, db, mut rt) = start("card-secret", |db| {
+            let id = db.insert_item("hunter2".into(), None).unwrap();
+            db.update_item(id, "hunter2".into(), Some("Bank".into())).unwrap();
+            db.create_group("Vault".into()).unwrap();
+            db.add_to_group(id, "Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+            db.seal_secure_items(&[7; 32]).unwrap();
+        });
+        typed(&mut rt, "vau");
+        plain(&mut rt, Key::Enter);
+        settle(&mut rt);
+        let secret = |t: &String| t.contains("hunter2") || t.contains("enc:v1");
+        assert!(texts(&rt).iter().any(|t| t == "Bank"));
+        assert!(!texts(&rt).iter().any(secret));
+        ctrl(&mut rt, 'l');
+        assert!(rt.state.preview.is_some() && !texts(&rt).iter().any(secret));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn the_stack_icon_queues_its_card_without_using_it() {
+        let (dir, db, mut rt) = start("card-queue", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+            db.insert_item("beta".into(), None).unwrap();
+        });
+        let alpha = id_of(&db, "alpha");
+        click(&mut rt, &format!("queue-{alpha}"));
+        assert_eq!((rt.state.stack.clone(), rt.state.selected()), (vec![alpha], Some(alpha)));
+        finish(dir, db, rt);
+    }
+
+    #[test]
+    fn the_footer_counts_entries_and_says_where_the_stack_is_pasted() {
+        let (dir, db, rt) = start("footer", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+            db.insert_item("beta".into(), None).unwrap();
+        });
+        let shown = texts(&rt);
+        assert!(shown.iter().any(|t| t.starts_with("2 entries \u{b7} ")));
+        let outside = if cfg!(target_os = "macos") { "Cmd+Ctrl+B" } else { "compositor binds" };
+        assert!(shown.iter().any(|t| t.contains("outside this popup") && t.contains(outside)));
+        finish(dir, db, rt);
     }
 }
