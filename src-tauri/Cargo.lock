@@ -17,6 +17,7 @@ dependencies = [
  "image",
  "log",
  "objc",
+ "ortu-core",
  "raw-window-handle",
  "regex",
  "rusqlite",
@@ -3274,6 +3275,20 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "ortu-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.16",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

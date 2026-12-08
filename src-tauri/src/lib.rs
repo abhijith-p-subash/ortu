@@ -223,7 +223,7 @@ pub fn run() {
 
             // ---------------- DB INIT ----------------
             startup_trace("setup: db init start");
-            let db = match ClipboardDB::new(app.handle()) {
+            let db = match db::open(app.handle()) {
                 Ok(db) => {
                     startup_trace("setup: db init ok");
                     db
