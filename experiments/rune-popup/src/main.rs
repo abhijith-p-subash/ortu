@@ -11,6 +11,7 @@ mod browse;
 mod capture;
 mod entry;
 mod icons;
+mod palette;
 mod tray;
 
 use std::cell::Cell;
@@ -35,6 +36,7 @@ use rune::{
 
 use browse::{Action, Choice, Context, Listing, Mode, Move, Request};
 use entry::Preview;
+use palette::{Palette, palette};
 
 /// A card and the space under it. The selected card may be taller.
 const ROW: f32 = 66.0;
@@ -596,16 +598,31 @@ fn dismiss(tx: &mut Tx) {
     tx.close_window();
 }
 
-/// A small clickable label inside a card or next to the search.
-fn chip(key: String, label: &str, ink: Color, fill: Color) -> El {
+/// Small text: times, hints and tags.
+fn small(size: f32, weight: f32) -> tok::TextStyle {
+    tok::TextStyle::new(size, weight).lh(size + 3.0)
+}
+
+/// A keyboard key, as the app draws one.
+fn kbd(label: impl Into<String>, size: f32, p: &Palette) -> El {
     row()
-        .key(key)
-        .h(22.0)
-        .px(8.0)
-        .radius(6.0)
-        .center_y()
-        .fill(fill)
-        .child(text(label.to_owned()).font(type_::BODY.lh(18.0)).color(ink))
+        .px(4.0)
+        .py(1.0)
+        .radius(4.0)
+        .center()
+        .fill(p.overlay.alpha(0.08))
+        .border(1.0, p.overlay.alpha(0.16))
+        .child(text(label.into()).font(small(size, 600.0).mono()).color(p.fg.alpha(0.7)))
+}
+
+/// The accent tinted folder in front of a group.
+fn folder(p: &Palette) -> El {
+    row().size(22.0, 22.0).radius(8.0).center().fill(p.accent.alpha(0.1)).child(icon(&icons::FOLDER, 11.0).color(p.accent.alpha(0.6)))
+}
+
+/// A hairline between two parts of the popup.
+fn rule(colour: Color) -> El {
+    el().h(1.0).w_full().fill(colour)
 }
 
 /// A square button holding only an icon, named for assistive technology and on hover.
@@ -618,13 +635,12 @@ fn icon_button(key: String, drawing: &'static Icon, name: &'static str, ink: Col
         .fill(fill)
         .label(name)
         .help(name)
+        .hover(ink.alpha(0.08))
         .child(icon(drawing, 14.0).color(ink))
 }
 
 fn list_row(s: &Popup, n: usize) -> El {
-    let dark = s.dark.get();
-    let t = tok::theme(dark);
-    let accent = tok::accent(0, dark);
+    let p = palette(s.dark.get());
     let on = n == s.picked;
     let mut card = row()
         .w_full()
@@ -632,20 +648,35 @@ fn list_row(s: &Popup, n: usize) -> El {
         .py(6.0)
         .px(12.0)
         .gap(10.0)
-        .radius(10.0)
+        .radius(12.0)
         .center_y()
-        .fill(if on { accent.alpha(0.22) } else { t.text.alpha(0.04) })
-        .border(1.0, if on { accent } else { t.separator });
+        .fill(if on { p.overlay.alpha(0.08) } else { Color::TRANSPARENT })
+        .border(1.0, if on { p.accent.alpha(0.15) } else { Color::TRANSPARENT });
+    if !on {
+        card = card.hover(p.overlay.alpha(0.04));
+    }
+    // The mark on the left edge: the selection, else a pinned entry.
+    let pinned = s.list.entry(n).is_some_and(|e| e.pinned);
+    if on || pinned {
+        let (height, colour) = match on {
+            true => (24.0, p.accent),
+            false => (16.0, p.pinned.alpha(0.4)),
+        };
+        let mark = el().size(2.0, height).radius(1.0).fill(colour);
+        card = card.child(row().pin(Some(0.0), Some(0.0), None, Some(0.0)).center_y().child(mark));
+    }
     let mut lines = col().grow(1.0).min_w(0.0).gap(2.0);
     let mut meta = row().gap(6.0).center_y();
     let mut buttons = row().gap(2.0).center_y();
     let line = type_::BODY.lh(CARD_LINE);
     // Time, digit and the like stay out of the way.
-    let small = tok::TextStyle::new(10.0, 400.0).lh(12.0);
+    let faint = p.fg.alpha(0.35);
+    let quiet = p.fg.alpha(if on { 0.75 } else { 0.55 });
     match s.list.offered.get(n) {
         Some(group) => {
-            lines = lines.child(text(group.clone()).font(line).color(t.text).truncate());
-            meta = meta.child(text("Group").font(small).color(t.text_secondary));
+            card = card.child(folder(&p));
+            lines = lines.child(text(group.clone()).font(tok::TextStyle::new(13.0, 500.0).lh(CARD_LINE)).color(quiet).truncate());
+            meta = meta.child(text("GROUP").font(small(9.0, 600.0)).color(faint));
         }
         None => {
             let index = n - s.list.offered.len();
@@ -663,8 +694,8 @@ fn list_row(s: &Popup, n: usize) -> El {
             } else {
                 text(entry.content.split_whitespace().take(60).collect::<Vec<_>>().join(" ")).truncate()
             };
-            let content = content.key(format!("content-{}", entry.id)).font(line).color(t.text);
-            // Small and in the accent colour, so it cannot be taken for the content.
+            let content = content.key(format!("content-{}", entry.id)).font(line).color(quiet);
+            // Small and in the highlight colour, so it cannot be taken for the content.
             let label = entry.description.is_some().then(|| {
                 let shown: String = match on {
                     true => entry.label.clone(),
@@ -672,7 +703,10 @@ fn list_row(s: &Popup, n: usize) -> El {
                     false if entry.label.chars().count() > 32 => entry.label.chars().take(31).chain(['\u{2026}']).collect(),
                     false => entry.label.clone(),
                 };
-                text(shown).key(format!("label-{}", entry.id)).font(tok::TextStyle::new(10.0, 600.0).lh(13.0)).color(accent)
+                text(shown)
+                    .key(format!("label-{}", entry.id))
+                    .font(small(10.0, 600.0))
+                    .color(p.highlight.alpha(if on { 0.7 } else { 0.6 }))
             });
             lines = match label {
                 Some(label) if on => lines.child(label.truncate()).child(content),
@@ -681,30 +715,23 @@ fn list_row(s: &Popup, n: usize) -> El {
             };
             // The digit that pastes this card with Ctrl or Cmd.
             if index < 9 {
-                meta = meta.child(
-                    row()
-                        .key(format!("digit-{}", entry.id))
-                        .px(4.0)
-                        .radius(3.0)
-                        .fill(t.text.alpha(0.08))
-                        .child(text((index + 1).to_string()).font(small).color(t.text_secondary)),
-                );
+                meta = meta.child(kbd((index + 1).to_string(), 9.0, &p).key(format!("digit-{}", entry.id)));
             }
-            meta = meta.child(text(entry.time.clone()).font(small).color(t.text_secondary));
-            let (pin, ink, fill) = match entry.pinned {
-                true => ("Unpin", accent, accent.alpha(0.25)),
-                false => ("Pin", t.text_secondary, Color::TRANSPARENT),
+            meta = meta.child(text(entry.time.clone()).font(small(10.0, 400.0)).color(faint));
+            let (pin, ink) = match entry.pinned {
+                true => ("Unpin", p.pinned.alpha(0.8)),
+                false => ("Pin", faint),
             };
             let id = entry.id;
             let plain = |key: &str, drawing, name| {
-                icon_button(format!("{key}-{id}"), drawing, name, t.text_secondary, Color::TRANSPARENT)
+                icon_button(format!("{key}-{id}"), drawing, name, faint, Color::TRANSPARENT)
             };
             buttons = buttons
                 .child(plain("queue", &icons::STACK, "Add to paste stack").on_press_tx(move |s: &mut Popup, _| {
                     s.picked = n;
                     s.push_stack(id);
                 }))
-                .child(icon_button(format!("pin-{id}"), &icons::PIN, pin, ink, fill).on_press_tx(
+                .child(icon_button(format!("pin-{id}"), &icons::PIN, pin, ink, Color::TRANSPARENT).on_press_tx(
                     move |s: &mut Popup, tx| {
                         s.picked = n;
                         s.pin(tx);
@@ -735,15 +762,15 @@ fn choice_key(choice: &Choice) -> String {
 }
 
 fn picker_view(picker: &Picker, listing: &Listing, dark: bool) -> El {
-    let t = tok::theme(dark);
-    let accent = tok::accent(0, dark);
+    let p = palette(dark);
     let field = text_input(&picker.name, type_::BODY.lh(26.0))
         .key("picker-name")
         .label("Group name")
         .single_line()
         .grow(1.0)
-        .color(t.text)
-        .placeholder("Find or create a group\u{2026}", t.text_secondary)
+        .color(p.fg.alpha(0.75))
+        .caret(p.fg, p.accent.alpha(0.3))
+        .placeholder("Find or create a group\u{2026}", p.placeholder)
         .on_edit(|s: &mut Popup| match &mut s.picker {
             Some(picker) => &mut picker.name,
             None => &mut s.query,
@@ -761,45 +788,56 @@ fn picker_view(picker: &Picker, listing: &Listing, dark: bool) -> El {
             Choice::Existing(name) => name.clone(),
             Choice::New(name) => format!("Create \u{201c}{name}\u{201d}"),
         };
-        let fill = if n == picker.picked { accent.alpha(0.22) } else { Color::TRANSPARENT };
+        let on = n == picker.picked;
+        let fill = if on { p.overlay.alpha(0.07) } else { Color::TRANSPARENT };
         list = list.child(
             row()
                 .key(choice_key(&choice))
                 .w_full()
                 .h(28.0)
                 .px(8.0)
-                .radius(6.0)
+                .gap(8.0)
+                .radius(12.0)
                 .center_y()
                 .fill(fill)
-                .child(text(label).font(type_::BODY).color(t.text).truncate())
+                .hover(p.overlay.alpha(0.05))
+                .child(icon(&icons::FOLDER, 12.0).color(p.accent.alpha(if on { 1.0 } else { 0.4 })))
+                .child(text(label).font(type_::BODY).color(p.fg.alpha(if on { 0.8 } else { 0.5 })).truncate())
                 .on_press_tx(move |s: &mut Popup, tx| s.pick(choice.clone(), tx)),
         );
     }
-    let search = row().h(38.0).w_full().px(10.0).radius(10.0).center_y().border(1.0, t.separator);
+    let search = row()
+        .h(34.0)
+        .w_full()
+        .px(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(p.overlay.alpha(0.04))
+        .border(1.0, p.overlay.alpha(0.07));
     let mut panel = col()
         .w_full()
         .h_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(10.0)
-        .fill(t.card)
-        .border(1.0, t.separator)
+        .radius(16.0)
+        .fill(p.surface)
+        .border(1.0, p.overlay.alpha(0.08))
         // A click inside the panel must not close it.
         .on_press_tx(|_: &mut Popup, _| {})
-        .child(text("Add to group").font(type_::BODY).color(t.text_secondary))
+        .child(text("ADD TO GROUP").font(small(11.0, 600.0)).color(p.fg.alpha(0.35)))
         .child(search.child(field));
     if let Some(error) = &picker.error {
-        panel = panel.child(text(error.clone()).key("picker-error").font(type_::BODY).color(accent).wrap());
+        panel = panel.child(text(error.clone()).key("picker-error").font(type_::BODY).color(p.accent).wrap());
     }
     let typed = picker.name.text.trim();
     if listing.system.iter().any(|g| g.eq_ignore_ascii_case(typed)) {
         let reserved = format!("\u{201c}{typed}\u{201d} is a built-in group. Choose another name.");
-        panel = panel.child(text(reserved).font(type_::BODY).color(t.text_secondary).wrap());
+        panel = panel.child(text(reserved).font(type_::BODY).color(p.fg.alpha(0.55)).wrap());
     }
     col()
         .key("picker")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(t.card.alpha(0.9))
+        .fill(p.scrim)
         .modal(false, Popup::close_picker)
         .on_press_tx(|s: &mut Popup, _| s.close_picker())
         .padding(40.0)
@@ -826,16 +864,15 @@ fn picture_view(picture: &Picture, zoom: Option<f32>, window: (f32, f32)) -> El 
 }
 
 fn preview_view(shown: &Shown, dark: bool, window: (f32, f32)) -> El {
-    let t = tok::theme(dark);
+    let p = palette(dark);
+    let note = |message: &'static str| text(message).font(small(12.0, 400.0)).color(p.fg.alpha(0.5)).wrap();
+    let line = p.overlay.alpha(0.08);
     let content = match &shown.content {
-        Preview::Sealed => text("Encrypted entry: its content is not shown in the preview.")
-            .font(type_::BODY)
-            .color(t.text_secondary)
-            .wrap(),
-        Preview::Text(content) => text(content.clone()).font(type_::BODY.mono()).color(t.text).wrap(),
+        Preview::Sealed => note("Encrypted entry: its content is not shown in the preview."),
+        Preview::Text(content) => text(content.clone()).font(tok::TextStyle::new(12.0, 400.0).mono().lh(19.0)).color(p.fg).wrap(),
         Preview::Image => match &shown.image {
             Some(picture) => picture_view(picture, shown.zoom, window),
-            None => text("This image could not be loaded.").font(type_::BODY).color(t.text_secondary),
+            None => note("This image could not be loaded."),
         },
     };
     let offset = shown.offset.clone();
@@ -876,90 +913,142 @@ fn preview_view(shown: &Shown, dark: bool, window: (f32, f32)) -> El {
     col()
         .key("preview")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(t.card)
+        .fill(p.surface)
         .modal(false, Popup::close_preview)
         .on_secondary_press(|s: &mut Popup, _, _| s.close_preview())
-        .child(row().h(PREVIEW_TITLE).px(16.0).center_y().child(text(shown.title.clone()).font(type_::BODY).color(t.text)))
-        .child(el().h(1.0).w_full().fill(t.separator))
+        .child(row().h(PREVIEW_TITLE).px(12.0).center_y().child(
+            text(shown.title.clone()).font(small(11.0, 600.0)).color(p.highlight).grow(1.0).min_w(0.0).truncate(),
+        ))
+        .child(rule(line))
         .child(body.child(content))
-        .child(el().h(1.0).w_full().fill(t.separator))
-        .child(row().h(PREVIEW_FOOTER).px(16.0).center_y().child(
+        .child(rule(line))
+        .child(row().h(PREVIEW_FOOTER).px(12.0).center_y().child(
             // Wraps in a narrow window.
-            text(hint).font(tok::TextStyle::new(11.0, 400.0).lh(14.0)).color(t.text_secondary).grow(1.0).min_w(0.0).wrap(),
+            text(hint).font(small(10.0, 400.0)).color(p.fg.alpha(0.4)).grow(1.0).min_w(0.0).wrap(),
         ))
 }
 
 fn confirm_view(question: &'static str, dark: bool) -> El {
-    let t = tok::theme(dark);
+    let p = palette(dark);
+    // Keys, not buttons: a click anywhere cancels.
+    let primary = row()
+        .h(28.0)
+        .px(12.0)
+        .radius(8.0)
+        .center()
+        .fill(p.accent)
+        .child(text("Enter: delete").font(small(12.0, 600.0)).color(p.accent_fg));
+    let keys = row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .justify_end()
+        .child(text("Esc: cancel").font(small(12.0, 400.0)).color(p.fg.alpha(0.5)))
+        .child(primary);
+    let panel = col()
+        .w_full()
+        .padding(20.0)
+        .gap(20.0)
+        .radius(16.0)
+        .fill(p.surface)
+        .border(1.0, p.overlay.alpha(0.12))
+        .child(text(question).font(type_::BODY.lh(20.0)).color(p.fg.alpha(0.7)).wrap())
+        .child(keys);
     col()
         .key("confirm")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(t.card.alpha(0.9))
+        .fill(p.scrim)
         .modal(false, |s: &mut Popup| s.deleting = None)
         // A click cancels; only Enter deletes.
         .on_press_tx(|s: &mut Popup, _| s.deleting = None)
-        .padding(80.0)
-        .gap(16.0)
-        .child(text(question).font(type_::BODY).color(t.text))
-        .child(text("Enter: delete \u{b7} Esc: cancel").font(type_::BODY).color(t.text_secondary))
+        .padding(40.0)
+        .center()
+        .child(panel.max_w(320.0))
 }
 
-/// The entry count and the keys.
+/// The entry count on the left and the keys on the right.
 fn footer(s: &Popup) -> El {
-    let t = tok::theme(s.dark.get());
-    let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+    let p = palette(s.dark.get());
+    let command = if cfg!(target_os = "macos") { "\u{2318}" } else { "ctrl+" };
     let count = match s.list.entries.len() {
         1 => "1 entry".to_owned(),
         n => format!("{n} entries"),
     };
-    let keys = format!("{count} \u{b7} Enter: use \u{b7} {command}+C: copy \u{b7} {command}+L: preview \u{b7} {command}+S: stack");
-    let small = tok::TextStyle::new(10.0, 400.0).lh(13.0);
-    let line = text(keys).font(small).color(t.text_secondary).w_full().truncate();
-    col().h(FOOTER).w_full().px(12.0).py(5.0).child(line)
+    let mut keys = row().key("footer-keys").gap(8.0).center_y();
+    for (key, does) in [
+        ("\u{21b5}".to_owned(), "use"),
+        (format!("{command}c"), "copy"),
+        (format!("{command}l"), "preview"),
+        (format!("{command}s"), "stack"),
+        ("esc".to_owned(), "hide"),
+    ] {
+        let hint = row().gap(3.0).center_y().child(kbd(key, 8.0, &p));
+        keys = keys.child(hint.child(text(does).font(small(9.0, 400.0)).color(p.fg.alpha(0.35))));
+    }
+    row()
+        .h(FOOTER)
+        .w_full()
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .child(text(count).key("footer-count").font(small(9.0, 500.0)).color(p.fg.alpha(0.2)).min_w(0.0).truncate())
+        .child(keys)
 }
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     s.dark.set(cx.system_dark());
     s.size.set(cx.window_size());
-    let t = tok::theme(s.dark.get());
+    let p = palette(s.dark.get());
+    // Instead of the system's accent.
+    cx.focus_ring(2.0, 1.0, p.accent);
     let placeholder = match &s.group {
         Some(group) => format!("Search in {group} or /regex/\u{2026}"),
         None => "Search history, groups or /regex/\u{2026}".to_owned(),
     };
-    let field = text_input(&s.query, type_::BODY.lh(26.0))
+    let field = text_input(&s.query, tok::TextStyle::new(14.0, 400.0).lh(26.0))
         .key("query")
         .label("Search clipboard")
         .single_line()
         .grow(1.0)
-        .color(t.text)
-        .placeholder(placeholder, t.text_secondary)
+        .color(p.fg.alpha(0.75))
+        .caret(p.fg, p.accent.alpha(0.3))
+        .placeholder(placeholder, p.placeholder)
         .on_edit(|s: &mut Popup| &mut s.query)
         .on_input_change(|s: &mut Popup, tx| {
             s.search();
             tx.scroll_to_y("list", 0.0);
         });
-    let accent = tok::accent(0, s.dark.get());
-    let mut header = row().h(HEADER).px(LIST_PADDING).gap(8.0).center_y();
-    if let Some(group) = &s.group {
-        header = header.child(
-            text(format!("\u{2039} {group}"))
-                .key("breadcrumb")
-                .font(type_::BODY)
-                .color(accent)
-                .on_press_tx(Popup::leave_group),
-        );
-    }
-    let search = row().h(38.0).grow(1.0).min_w(0.0).px(12.0).radius(10.0).center_y().border(1.0, t.separator);
-    header = header.child(search.child(field));
+    let mut header = row().h(HEADER).px(14.0).gap(10.0).center_y();
+    // The open group takes the place of the search icon.
+    header = match &s.group {
+        Some(group) => header
+            .child(
+                row()
+                    .key("breadcrumb")
+                    .h(24.0)
+                    .px(10.0)
+                    .radius(12.0)
+                    .center_y()
+                    .fill(p.highlight.alpha(0.12))
+                    .border(1.0, p.highlight.alpha(0.2))
+                    .child(text(format!("\u{2039} {group}")).font(small(11.0, 500.0)).color(p.highlight))
+                    .on_press_tx(Popup::leave_group),
+            )
+            .child(el().size(1.0, 16.0).fill(p.overlay.alpha(0.08))),
+        None => header.child(el().key("search-icon").child(icon(&icons::SEARCH, 14.0).color(p.fg.alpha(0.2)))),
+    };
+    header = header.child(row().h(38.0).grow(1.0).min_w(0.0).center_y().child(field));
     if s.group.is_none() {
         for (drawing, name, kind) in KINDS {
             let (ink, fill) = match s.kind == Some(kind) {
-                true => (t.text, accent.alpha(0.25)),
-                false => (t.text_secondary, t.text.alpha(0.06)),
+                true => (p.accent, p.accent.alpha(0.12)),
+                false => (p.fg.alpha(0.35), p.overlay.alpha(0.05)),
             };
             header = header.child(
                 icon_button(format!("kind-{kind}"), drawing, name, ink, fill)
-                    .size(30.0, 30.0)
+                    .size(28.0, 28.0)
+                    .radius(8.0)
                     .on_press_tx(move |s: &mut Popup, tx| s.filter(kind, tx)),
             );
         }
@@ -972,36 +1061,54 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     );
     let mut list = col().key("list").grow(1.0).w_full().padding(LIST_PADDING).scroll(ScrollSpec::default());
     list = if s.list.len() == 0 {
-        list.child(text(browse::empty_message(&s.query.text)).font(type_::BODY).color(t.text_secondary))
+        let tile = row()
+            .size(40.0, 40.0)
+            .radius(16.0)
+            .center()
+            .fill(p.overlay.alpha(0.03))
+            .border(1.0, p.overlay.alpha(0.05))
+            .child(icon(&icons::EMPTY, 18.0).color(p.fg.alpha(0.15)));
+        let message = text(browse::empty_message(&s.query.text)).font(small(12.0, 400.0)).color(p.fg.alpha(0.25));
+        list.child(col().w_full().py(40.0).gap(12.0).items_center().child(tile).child(message))
     } else {
         list.child(rows)
     };
-    let mut root = col()
-        .w_full()
-        .h_full()
-        .fill(t.card)
-        .child(header)
-        .child(el().h(1.0).w_full().fill(t.separator));
+    let mut root = col().w_full().h_full().fill(p.app).child(header).child(rule(p.overlay.alpha(0.06)));
     if !s.stack.is_empty() {
         let next = if cfg!(target_os = "macos") { "Cmd+Ctrl+B" } else { "--paste-next" };
-        let queued = format!("{} in paste stack \u{b7} {next} to paste next", s.stack.len());
-        root = root.child(
-            row()
-                .key("stack")
-                .h(BANNER)
-                .w_full()
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .fill(accent.alpha(0.1))
-                .child(text(queued).font(type_::BODY.lh(18.0)).color(t.text).grow(1.0).min_w(0.0).truncate())
-                .child(
-                    chip("stack-clear".to_owned(), "Clear", t.text_secondary, t.text.alpha(0.08))
-                        .on_press_tx(|s: &mut Popup, _| s.stack.clear()),
-                ),
-        );
+        let words = |words: &'static str| text(words).font(small(11.0, 400.0)).color(p.fg.alpha(0.65));
+        let queued = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(4.0)
+            .center_y()
+            .clip_rounded(0.0)
+            .child(text(s.stack.len().to_string()).font(small(11.0, 600.0)).color(p.accent))
+            .child(words("in paste stack \u{b7}"))
+            .child(kbd(next, 9.0, &p))
+            .child(words("to paste next"));
+        let clear = row()
+            .key("stack-clear")
+            .h(22.0)
+            .px(8.0)
+            .radius(6.0)
+            .center_y()
+            .hover(p.accent.alpha(0.12))
+            .child(text("Clear").font(small(10.0, 400.0)).color(p.fg.alpha(0.4)))
+            .on_press_tx(|s: &mut Popup, _| s.stack.clear());
+        let banner = row()
+            .h(BANNER - 1.0)
+            .w_full()
+            .px(14.0)
+            .gap(8.0)
+            .center_y()
+            .fill(p.accent.alpha(0.08))
+            .child(icon(&icons::STACK, 11.0).color(p.accent))
+            .child(queued)
+            .child(clear);
+        root = root.child(col().key("stack").w_full().child(banner).child(rule(p.accent.alpha(0.15))));
     }
-    root = root.child(list.min_h(0.0)).child(el().h(1.0).w_full().fill(t.separator)).child(footer(s));
+    root = root.child(list.min_h(0.0)).child(rule(p.overlay.alpha(0.05))).child(footer(s));
     if let Some(shown) = &s.preview {
         root = root.child(preview_view(shown, s.dark.get(), s.size.get()));
     }
@@ -1768,14 +1875,24 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_counts_entries_and_keeps_to_the_key_hints() {
-        let (dir, db, rt) = start("footer", |db| {
+    fn the_footer_counts_entries_on_the_left_and_keeps_the_key_hints_on_the_right() {
+        let (dir, db, mut rt) = start("footer", |db| {
             db.insert_item("alpha".into(), None).unwrap();
             db.insert_item("beta".into(), None).unwrap();
         });
         let shown = texts(&rt);
-        assert!(shown.iter().any(|t| t.starts_with("2 entries \u{b7} ")));
+        for hint in ["2 entries", "use", "copy", "preview", "stack", "hide"] {
+            assert!(shown.iter().any(|t| t == hint), "no {hint}");
+        }
         assert!(!shown.iter().any(|t| t.contains("outside this popup")));
+        // Also in the narrowest window.
+        for size in [SIZE, browse::MIN_SIZE] {
+            rt.set_viewport(size, 1.0);
+            settle(&mut rt);
+            let (count, keys) = (rect(&rt, "footer-count"), rect(&rt, "footer-keys"));
+            assert!(count[0] < size.0 / 4.0 && count[0] + count[2] <= keys[0], "{count:?} {keys:?}");
+            assert_eq!((keys[0] + keys[2]).round(), size.0 - 12.0);
+        }
         finish(dir, db, rt);
     }
 }
