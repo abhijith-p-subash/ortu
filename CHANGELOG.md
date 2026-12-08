@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compositors need a window rule to keep it floating (see the README).
 
 ### Added
+- `Ctrl+C` (`⌘C`) in the popup copies the selected entry without pasting it.
 - The full preview (`Ctrl+L` or right click) also shows images, with zoom: click for actual size,
   `+`/`-` or `Ctrl`+wheel, `0` to fit.
 

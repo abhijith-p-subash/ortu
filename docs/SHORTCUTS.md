@@ -51,6 +51,7 @@ Bindings are validated as Tauri accelerator strings (e.g.
 | Action | Key |
 |--------|-----|
 | Paste highlighted item | `Enter` |
+| Copy it without pasting | `⌘`/`Ctrl` + `C` |
 | Hide popup | `Esc` |
 | Move selection | `↑` / `↓` or `Ctrl+K` / `Ctrl+J` |
 | Jump a page / to the ends | `PageUp` / `PageDown`, `Home` / `End` |
