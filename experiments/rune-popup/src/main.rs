@@ -972,8 +972,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     );
     let mut list = col().key("list").grow(1.0).w_full().padding(LIST_PADDING).scroll(ScrollSpec::default());
     list = if s.list.len() == 0 {
-        let empty = if s.query.text.is_empty() { "Nothing here yet" } else { "No results" };
-        list.child(text(empty).font(type_::BODY).color(t.text_secondary))
+        list.child(text(browse::empty_message(&s.query.text)).font(type_::BODY).color(t.text_secondary))
     } else {
         list.child(rows)
     };

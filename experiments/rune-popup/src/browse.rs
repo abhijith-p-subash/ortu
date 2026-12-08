@@ -229,6 +229,17 @@ pub fn search_query(group: Option<&str>, query: &str) -> Option<String> {
     Some(search).filter(|s| !s.is_empty())
 }
 
+/// What an empty list shows for the typed text.
+pub fn empty_message(query: &str) -> &'static str {
+    if query.is_empty() {
+        "Nothing here yet"
+    } else if ortu_core::db::is_invalid_regex(query) {
+        "Invalid regular expression"
+    } else {
+        "No results"
+    }
+}
+
 /// Pinned and grouped entries were kept on purpose, so deleting them asks first.
 pub fn delete_question(entry: &Entry, groups: &[String]) -> Option<&'static str> {
     if entry.pinned {
@@ -543,6 +554,13 @@ mod tests {
         }
         assert_eq!(page_size(389.0, 36.0), 9);
         assert_eq!(page_size(10.0, 36.0), 1);
+    }
+
+    #[test]
+    fn an_empty_list_says_why() {
+        assert_eq!(empty_message(""), "Nothing here yet");
+        assert_eq!(empty_message("/(a)/"), "No results");
+        assert_eq!(empty_message("/(/"), "Invalid regular expression");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use regex::{Regex, RegexBuilder};
 use rusqlite::{params, Connection, Result};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -97,6 +98,57 @@ fn build_fts_query(input: &str) -> Option<String> {
     } else {
         Some(tokens.join(" "))
     }
+}
+
+/// How much of each text a regex search reads.
+const REGEX_SCAN_BYTES: usize = 256 * 1024;
+
+/// The pattern of a `/pattern/` search term. Anything else is plain text, so
+/// paths such as `/home/me/file` keep matching as typed.
+fn regex_pattern(term: &str) -> Option<&str> {
+    term.strip_prefix('/')?
+        .strip_suffix('/')
+        .filter(|pattern| !pattern.is_empty())
+}
+
+fn compile_regex(pattern: &str) -> std::result::Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .build()
+}
+
+/// Whether `term` is written as a regex but cannot be compiled, in which case
+/// the history search finds nothing.
+pub fn is_invalid_regex(term: &str) -> bool {
+    regex_pattern(term.trim()).is_some_and(|pattern| compile_regex(pattern).is_err())
+}
+
+fn regex_finds(regex: &Regex, text: &str) -> bool {
+    let mut end = text.len().min(REGEX_SCAN_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    regex.is_match(&text[..end])
+}
+
+/// Matches what the user can read of an entry: never sensitive or encrypted
+/// content, nor the hash that stands for an image.
+fn regex_matches_item(regex: &Regex, item: &ClipboardItem) -> bool {
+    let finds = |text: &str| regex_finds(regex, text);
+    if item.description.as_deref().is_some_and(finds) {
+        return true;
+    }
+    let content = item.raw_content.as_str();
+    if item.is_sensitive || item.content_type == "image" || crate::crypto::is_encrypted(content) {
+        return false;
+    }
+    if item.content_type == "files" {
+        if let Ok(paths) = serde_json::from_str::<Vec<String>>(content) {
+            return paths.iter().any(|path| finds(path));
+        }
+    }
+    finds(content)
 }
 
 impl ClipboardDB {
@@ -810,6 +862,12 @@ impl ClipboardDB {
         let mut stmt;
         let mut rows;
         let mut fuzzy_query: Option<String> = None;
+        // A regex is applied while reading the rows, so its queries select
+        // everything in scope and the limit counts matches only.
+        let mut regex: Option<Regex> = None;
+        let mut max_matches = 100;
+        // Set for a search outside any filter, which also matches these names.
+        let mut group_names: Option<HashMap<i64, Vec<String>>> = None;
 
         if let Some(s) = search {
             if s.starts_with("group:") || s.starts_with("category:") {
@@ -817,7 +875,16 @@ impl ClipboardDB {
                     .trim_start_matches("group:")
                     .trim_start_matches("category:");
                 let (group_name, search_term) = Self::split_group_filter(&conn, filter)?;
-                let search_pattern = format!("%{}%", search_term);
+                let mut search_pattern = format!("%{}%", search_term);
+                let (mut limit, mut group_limit) = (100, 1000);
+                if let Some(pattern) = regex_pattern(search_term) {
+                    let Ok(compiled) = compile_regex(pattern) else {
+                        return Ok(Vec::new());
+                    };
+                    regex = Some(compiled);
+                    search_pattern = "%".to_string();
+                    (limit, group_limit) = (-1, -1);
+                }
 
                 if group_name.eq_ignore_ascii_case("text") {
                     stmt = conn.prepare(&format!(
@@ -825,7 +892,7 @@ impl ClipboardDB {
                          FROM history h
                          WHERE {typed} AND h.content_type = 'text' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
-                         LIMIT 100"
+                         LIMIT {limit}"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else if group_name.eq_ignore_ascii_case("images") {
@@ -834,7 +901,7 @@ impl ClipboardDB {
                          FROM history h
                          WHERE {typed} AND h.content_type = 'image' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
-                         LIMIT 100"
+                         LIMIT {limit}"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else if group_name.eq_ignore_ascii_case("files") {
@@ -843,7 +910,7 @@ impl ClipboardDB {
                          FROM history h
                          WHERE {typed} AND h.content_type = 'files' AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
-                         LIMIT 100"
+                         LIMIT {limit}"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else if group_name.eq_ignore_ascii_case("url")
@@ -861,11 +928,14 @@ impl ClipboardDB {
                             OR h.raw_content LIKE 'ftp://%'
                          ) AND (h.raw_content LIKE ?1 OR h.description LIKE ?1)
                          ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
-                         LIMIT 100"
+                         LIMIT {limit}"
                     ))?;
                     rows = stmt.query(params![search_pattern])?;
                 } else {
-                    stmt = conn.prepare(
+                    if regex.is_some() {
+                        max_matches = 1000;
+                    }
+                    stmt = conn.prepare(&format!(
                         "SELECT DISTINCT h.id, h.content_type, h.raw_content, h.category, h.is_permanent, h.created_at, h.description, COALESCE(h.is_manual, 0), COALESCE(h.is_sensitive, 0)
                          FROM history h
                          JOIN item_groups ig ON h.id = ig.item_id
@@ -874,10 +944,32 @@ impl ClipboardDB {
                            AND ((COALESCE(h.is_sensitive, 0) = 0 AND h.raw_content LIKE ?2)
                                 OR COALESCE(h.description, '') LIKE ?2)
                          ORDER BY h.is_permanent DESC, h.created_at DESC, h.id DESC
-                         LIMIT 1000",
-                    )?;
+                         LIMIT {group_limit}"
+                    ))?;
                     rows = stmt.query(params![group_name, search_pattern])?;
                 }
+            } else if let Some(pattern) = regex_pattern(&s) {
+                let Ok(compiled) = compile_regex(pattern) else {
+                    return Ok(Vec::new());
+                };
+                regex = Some(compiled);
+                let mut names: HashMap<i64, Vec<String>> = HashMap::new();
+                let mut named = conn.prepare(
+                    "SELECT ig.item_id, g.name FROM item_groups ig
+                     JOIN groups g ON ig.group_id = g.id",
+                )?;
+                for row in named.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+                    let (id, name) = row?;
+                    names.entry(id).or_default().push(name);
+                }
+                group_names = Some(names);
+                stmt = conn.prepare(&format!(
+                    "SELECT id, content_type, raw_content, category, is_permanent, created_at, description, COALESCE(is_manual, 0), COALESCE(is_sensitive, 0)
+                     FROM history
+                     WHERE {visible}
+                     ORDER BY is_permanent DESC, created_at DESC, id DESC"
+                ))?;
+                rows = stmt.query([])?;
             } else {
                 fuzzy_query = Some(s.clone());
                 let pattern = format!("%{}%", s);
@@ -939,7 +1031,6 @@ impl ClipboardDB {
 
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
-            item_ids.push(id);
             let is_sensitive: bool = row.get(8)?;
             // Sensitive items are never sent to the UI in clear; the content
             // stays encrypted at rest and is only revealed on explicit request.
@@ -948,7 +1039,7 @@ impl ClipboardDB {
             } else {
                 row.get(2)?
             };
-            items.push(ClipboardItem {
+            let item = ClipboardItem {
                 id,
                 content_type: row.get(1)?,
                 raw_content,
@@ -959,7 +1050,23 @@ impl ClipboardDB {
                 description: row.get(6)?,
                 is_manual: row.get(7)?,
                 is_sensitive,
-            });
+            };
+            if let Some(regex) = &regex {
+                let named = group_names.as_ref().is_some_and(|names| {
+                    item.category
+                        .iter()
+                        .chain(names.get(&id).into_iter().flatten())
+                        .any(|name| regex_finds(regex, name))
+                });
+                if !named && !regex_matches_item(regex, &item) {
+                    continue;
+                }
+            }
+            item_ids.push(id);
+            items.push(item);
+            if regex.is_some() && items.len() == max_matches {
+                break;
+            }
         }
 
         // Fetch groups for these items
@@ -2133,6 +2240,131 @@ mod tests {
         assert_eq!(listed(&db, Some("category:Work Servers nothing")), Vec::<i64>::new());
         // A shorter group name that is a prefix of it still works on its own.
         assert_eq!(listed(&db, Some("category:Work deploy")), [grouped]);
+    }
+
+    #[test]
+    fn a_term_between_slashes_is_a_case_insensitive_regex() {
+        let db = memory_db();
+        let first = add_text(&db, "Deploy v12");
+        let labelled_one = labelled(&db, "text", "other", "release v7");
+        add_text(&db, "deploy vNext");
+        assert_eq!(listed(&db, Some(r"/v\d+/")), [first, labelled_one]);
+        assert_eq!(listed(&db, Some("/^deploy V1/")), [first]);
+    }
+
+    #[test]
+    fn a_regex_search_matches_category_and_group_names_like_the_normal_search() {
+        let db = memory_db();
+        let (_, grouped, classified) = with_a_group(&db);
+        assert_eq!(listed(&db, Some("/^wor.$/")), [grouped]);
+        assert_eq!(listed(&db, Some("/^dock/")), [classified]);
+    }
+
+    #[test]
+    fn a_regex_search_keeps_the_order_and_limits_only_the_matches() {
+        let db = memory_db();
+        let pinned = add_text(&db, "match pinned");
+        db.toggle_permanent(pinned).unwrap();
+        let old = add_text(&db, "match old");
+        let newer: Vec<i64> = (0..99).map(|n| add_text(&db, &format!("match {n}"))).collect();
+        for n in 0..20 {
+            add_text(&db, &format!("unrelated {n}"));
+        }
+        let ids: Vec<i64> = db
+            .get_history(Some("/^match/".into()))
+            .unwrap()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        let expected: Vec<i64> = std::iter::once(pinned).chain(newer.into_iter().rev()).collect();
+        assert_eq!(ids, expected);
+        assert!(!ids.contains(&old));
+    }
+
+    #[test]
+    fn a_regex_search_combines_with_group_and_type_filters() {
+        let db = memory_db();
+        let (loose, grouped, classified) = with_a_group(&db);
+        let files = labelled(&db, "files", "/tmp/deploy.log", "");
+        let url = add_text(&db, "https://example.com/deploy");
+        assert_eq!(listed(&db, Some("category:Work /dep.oy/")), [grouped]);
+        assert_eq!(listed(&db, Some("category:Work /loose/")), Vec::<i64>::new());
+        assert_eq!(listed(&db, Some("category:Text /deploy (loose|classified)/")), [loose, classified]);
+        // Each path of a file entry is matched on its own.
+        assert_eq!(listed(&db, Some("category:Files /^/tmp/.*\\.log$/")), [files]);
+        assert_eq!(listed(&db, Some("category:URL /deploy$/")), [url]);
+        assert_eq!(listed(&db, Some("category:Images /deploy/")), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn a_regex_search_respects_hidden_grouped_entries() {
+        let db = memory_db();
+        let (loose, grouped, classified) = with_a_group(&db);
+        db.set_setting("hide_grouped_entries", "1").unwrap();
+        assert_eq!(listed(&db, Some("/deploy/")), [loose, classified]);
+        assert_eq!(listed(&db, Some("category:Work /deploy/")), [grouped]);
+    }
+
+    #[test]
+    fn a_regex_search_never_reads_secret_content_but_reads_its_label() {
+        let db = memory_db();
+        let secret = secured(&db, "hunter2-password", "server login");
+        let masked = labelled(&db, "text", "enc:v1:abcdef", "masked token");
+        db.set_raw_and_sensitive(masked, "enc:v1:abcdef", true).unwrap();
+        let flagged = labelled(&db, "text", "plain-but-sensitive", "");
+        db.set_raw_and_sensitive(flagged, "plain-but-sensitive", true).unwrap();
+
+        for search in ["/hunter2/", "/enc:v1/", "/abcdef/", "/plain-but/"] {
+            assert_eq!(listed(&db, Some(search)), Vec::<i64>::new(), "{search}");
+            let in_group = format!("category:Safe {search}");
+            assert_eq!(listed(&db, Some(&in_group)), Vec::<i64>::new(), "{in_group}");
+            let in_type = format!("category:Text {search}");
+            assert_eq!(listed(&db, Some(&in_type)), Vec::<i64>::new(), "{in_type}");
+        }
+        assert_eq!(listed(&db, Some("/token/")), [masked]);
+        // A secure group's labels only show inside it.
+        assert_eq!(listed(&db, Some("/login/")), Vec::<i64>::new());
+        assert_eq!(listed(&db, Some("category:Safe /log.n/")), [secret]);
+    }
+
+    #[test]
+    fn a_regex_search_does_not_read_image_hashes() {
+        let db = memory_db();
+        db.insert_image("abc123", b"full", b"thumb").unwrap();
+        assert_eq!(listed(&db, Some("/abc/")), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn a_regex_search_only_reads_the_start_of_a_huge_entry() {
+        let db = memory_db();
+        let filler = "é".repeat(REGEX_SCAN_BYTES);
+        let early = add_text(&db, &format!("needle {filler}"));
+        add_text(&db, &format!("x{filler} needle"));
+        assert_eq!(listed(&db, Some("/needle/")), [early]);
+    }
+
+    #[test]
+    fn an_invalid_pattern_finds_nothing_without_failing() {
+        let db = memory_db();
+        with_a_group(&db);
+        for search in ["/(/", "/[a-/", "category:Work /*/", "category:Text /(/", "/a{1000}{1000}/"] {
+            assert_eq!(listed(&db, Some(search)), Vec::<i64>::new(), "{search}");
+        }
+        assert!(is_invalid_regex("/(/"));
+        assert!(!is_invalid_regex("/(a)/"));
+        assert!(!is_invalid_regex("/(unfinished"));
+    }
+
+    #[test]
+    fn a_search_not_closed_by_a_slash_stays_plain_text() {
+        let db = memory_db();
+        let path = add_text(&db, "/home/rafa/file.txt");
+        let comment = add_text(&db, "// note");
+        assert_eq!(listed(&db, Some("/home/rafa/file")), [path]);
+        assert_eq!(listed(&db, Some("category:Text /home/rafa/f")), [path]);
+        // Not a regex that matches everything.
+        assert_eq!(listed(&db, Some("category:Text //")), [comment]);
+        assert!(listed(&db, Some("/")).contains(&path));
     }
 
     const KEY: [u8; 32] = [7; 32];

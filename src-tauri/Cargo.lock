@@ -3286,6 +3286,7 @@ dependencies = [
  "image",
  "log",
  "objc",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

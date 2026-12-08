@@ -18,6 +18,7 @@ sha2 = "0.10"
 # distros, so linking it would tie the Linux build to the build machine.
 enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
 log = "0.4"
+regex = "1"
 # wayland-data-control lets the listener read the clipboard on Wayland without
 # a focused window (Linux only; no effect elsewhere).
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
