@@ -4,7 +4,8 @@
 > It is not the official project and its author does not maintain or support it.
 > For the original app, go to the upstream repository.
 >
-> See [what differs from upstream](#differences-from-upstream).
+> See [what differs from upstream](#differences-from-upstream) and the
+> [native rewrite](#native-rewrite-branch-experimentrune-popup).
 
 <div align="center">
 
@@ -35,6 +36,58 @@ Ortu remembers what you copy so you can paste it again later — instantly, from
 It captures **text, images, and files**, auto-organizes clips into groups, masks detected secrets, and ships a power-user **paste stack** for pasting several items in sequence across apps.
 
 > Local-first by design: no account, no telemetry, no cloud sync. Your clipboard stays on your device.
+
+## Native rewrite (branch `experiment/rune-popup`)
+
+This fork is moving away from the original architecture. The upstream app is a
+Tauri shell around a SvelteKit web UI; this branch replaces the front end with a
+**native [Rune](https://github.com/anomalyco/rune) UI** written in Rust, in the same repository. Tauri
+needed several processes and a system web view; the native app is a single
+process.
+
+| Area | Upstream / Tauri app | Native app on this branch |
+| --- | --- | --- |
+| Front end | SvelteKit in a web view | Rune, native Rust UI, no web view |
+| Processes | 4 (app, web view helpers) | 1 |
+| Memory at idle (Linux) | about 473 MB | about 79 MB |
+| Memory at idle (macOS) | about 267 MB | about 66 MB hidden, 81 MB open |
+| Threads at idle (Linux) | 83 | 19 |
+| Business logic | Inside the Tauri backend | Shared crate `crates/ortu-core` |
+| Windows | Main window, popup and settings in the web UI | Quick popup, main window and settings, all native |
+
+Figures were measured on one machine with different histories, so read them as
+orders of magnitude, not benchmarks.
+
+**What moved into `crates/ortu-core`:** the SQLite/FTS5 database, capture and
+auto-grouping rules, secret masking and AES-256-GCM sealing, secure groups,
+snippets, backup/restore and export, and the file helpers. Both the Tauri app
+and the native app use it, so the rules exist once and are tested once.
+
+**What the native app covers:**
+
+- Quick popup with the same shortcuts as before, including `Ctrl+C` to copy
+  without pasting, regex search (`/pattern/`), `category:` filters, previews with
+  zoom, and the paste stack (`--copy-stack`, `--paste-next`).
+- Main window (`--main`, or "Open Ortu" in the tray): groups (create, rename,
+  secure, delete), manual entries, editing, masking and revealing, "Copy as",
+  snippets, backup, restore (merge or replace), export, and `Ctrl+M` / `Cmd+M`
+  to maximise.
+- Settings and a help page, tray icon with pause and capture, Linux Wayland
+  (niri) and macOS support.
+
+**Not ported yet:** the update notice, an About dialog, the macOS Accessibility
+permission notice, and thumbnails for image files.
+
+Build and run it with:
+
+```sh
+cd experiments/rune-popup
+cargo build --release
+./target/release/ortu-rune-popup
+```
+
+Command line: `--show` (popup), `--main`, `--settings`, `--paste-next`,
+`--copy-stack`.
 
 ## Differences from upstream
 
@@ -261,6 +314,7 @@ More detail in **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** and **[docs/BUILD_
 
 - **Frontend:** SvelteKit (SPA) + Tailwind CSS
 - **Backend:** Rust + Tauri v2
+- **Native UI (this branch):** Rust + Rune, on the shared `ortu-core` crate
 - **Storage:** SQLite (WAL) via `rusqlite`, with a content-addressed blob store for images
 
 ## Versioning
