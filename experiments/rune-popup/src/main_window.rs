@@ -47,6 +47,12 @@ const FILTERS: [(&str, &str, &Icon); 4] = [
     ("Files", "Files", &icons::FOLDER),
 ];
 
+/// A group's name being edited.
+struct Rename {
+    old: String,
+    name: TextEdit,
+}
+
 /// A line of the list: a section's title, or the entry at this position.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Line {
@@ -77,6 +83,13 @@ pub struct Main {
     picker: Option<Picker>,
     /// Entry waiting for the deletion to be confirmed, and the question.
     deleting: Option<(i64, &'static str)>,
+    /// The groups dialog, holding the name of a group to create.
+    managing: Option<TextEdit>,
+    /// Why the dialog did not create it.
+    refused: Option<String>,
+    renaming: Option<Rename>,
+    /// The group waiting for its deletion to be confirmed.
+    deleting_group: Option<String>,
     /// The popup's paste stack, and what to show for each of it.
     stack: Vec<(i64, String)>,
     stack_open: bool,
@@ -220,8 +233,136 @@ impl Main {
         }
     }
 
+    fn toggle_groups(&mut self) {
+        match self.managing {
+            Some(_) => self.close_groups(),
+            None => {
+                let mut name = TextEdit::new("");
+                name.focused = true;
+                self.managing = Some(name);
+                self.query.focused = false;
+                self.stack_open = false;
+            }
+        }
+    }
+
+    fn close_groups(&mut self) {
+        self.managing = None;
+        self.refused = None;
+        self.renaming = None;
+        self.query.focused = true;
+    }
+
+    fn create_group(&mut self) {
+        let Some(typed) = &self.managing else { return };
+        let name = typed.text.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        self.refused = picker::reserved(&self.list.system, &name);
+        if self.refused.is_some() {
+            return;
+        }
+        // As in the app, a name already taken is only logged and stays in the field.
+        match self.db.create_group(name) {
+            Ok(_) => {
+                if let Some(typed) = &mut self.managing {
+                    typed.clear();
+                }
+                self.changed();
+            }
+            Err(e) => eprintln!("cannot create the group: {e}"),
+        }
+    }
+
+    fn start_rename(&mut self, group: &str) {
+        let mut name = TextEdit::new(group);
+        name.focused = true;
+        self.query.focused = false;
+        if let Some(typed) = &mut self.managing {
+            typed.focused = false;
+        }
+        self.renaming = Some(Rename { old: group.to_owned(), name });
+    }
+
+    fn end_rename(&mut self) {
+        self.renaming = None;
+        match &mut self.managing {
+            Some(typed) => typed.focused = true,
+            None => self.query.focused = true,
+        }
+    }
+
+    /// Renames to what is typed; on refusal the field stays, as in the app.
+    fn rename(&mut self) {
+        let Some(Rename { old, name }) = &self.renaming else { return };
+        let (old, new) = (old.clone(), name.text.trim().to_owned());
+        if new.is_empty() {
+            return;
+        }
+        if let Some(reason) = picker::reserved(&self.list.system, &new) {
+            match self.managing {
+                Some(_) => self.refused = Some(reason),
+                None => self.notify(reason),
+            }
+            return;
+        }
+        if let Err(e) = self.db.rename_group(old.clone(), new.clone()) {
+            eprintln!("cannot rename the group: {e}");
+            return;
+        }
+        if self.filter.as_ref() == Some(&old) {
+            self.filter = Some(new);
+        }
+        self.refused = None;
+        self.end_rename();
+        self.changed();
+    }
+
+    fn ask_delete_group(&mut self, group: String) {
+        self.deleting_group = Some(group);
+    }
+
+    fn delete_group(&mut self, name: String) {
+        match self.db.delete_group(name.clone()) {
+            Ok(()) => {
+                if self.filter.as_ref() == Some(&name) {
+                    self.filter = None;
+                }
+                self.notify(format!("Group \"{name}\" deleted"));
+            }
+            Err(e) => self.notify(format!("Failed: {e}")),
+        }
+        self.changed();
+    }
+
+    fn toggle_secure(&mut self, group: &str) {
+        let secure = !self.secure.iter().any(|g| g == group);
+        let dir = &self.data_dir;
+        match self.db.set_group_secure_and_seal(group, secure, || crypto::get_or_create_key(dir)) {
+            Ok(()) if secure => self.notify("Group encrypted and kept out of history"),
+            Ok(()) => self.notify("Group is no longer secure"),
+            Err(e) => self.notify(format!("Failed: {e}")),
+        }
+        self.changed();
+    }
+
+    fn unfile(&mut self, id: i64, group: String) {
+        if let Err(e) = self.db.remove_from_group(id, group) {
+            eprintln!("cannot remove the entry from the group: {e}");
+        }
+        self.changed();
+    }
+
+    fn cancel(&mut self) {
+        self.deleting = None;
+        self.deleting_group = None;
+    }
+
     fn confirm(&mut self) {
-        if let Some((id, _)) = self.deleting.take() {
+        if let Some(name) = self.deleting_group.take() {
+            self.delete_group(name);
+        } else if let Some((id, _)) = self.deleting.take() {
             self.remove(id);
         }
     }
@@ -267,11 +408,26 @@ impl Main {
             self.stack_open = false;
             return true;
         }
+        // A name being typed keeps every key but these.
+        if self.deleting_group.is_none() && (self.managing.is_some() || self.renaming.is_some()) {
+            let list = Context { mode: Mode::List, in_group: false, query_empty: false, selection: false, repeat: false, image: false };
+            match (&ev.key, browse::main_action(ev, list)) {
+                (Key::Escape, _) if self.renaming.is_some() => self.end_rename(),
+                (Key::Escape, _) => self.close_groups(),
+                (Key::Enter, _) if tx.key_repeat() => {}
+                (Key::Enter, _) if self.renaming.is_some() => self.rename(),
+                (Key::Enter, _) => self.create_group(),
+                (_, Some(Action::ManageGroups)) => self.toggle_groups(),
+                (_, Some(Action::Settings)) => self.open_settings(),
+                _ => return false,
+            }
+            return true;
+        }
         let (from, to) = self.query.range();
         let cx = Context {
             mode: if self.picker.is_some() {
                 Mode::Picker
-            } else if self.deleting.is_some() {
+            } else if self.deleting.is_some() || self.deleting_group.is_some() {
                 Mode::Confirm
             } else if self.preview.is_some() {
                 Mode::Preview
@@ -311,7 +467,8 @@ impl Main {
             Action::ZoomFit => preview::zoom_fit(self),
             Action::Delete => self.delete(),
             Action::Confirm => self.confirm(),
-            Action::Cancel => self.deleting = None,
+            Action::Cancel => self.cancel(),
+            Action::ManageGroups => self.toggle_groups(),
             Action::Pin => self.pin(),
             Action::Stack => self.queue(),
             Action::File => self.open_picker(),
@@ -632,9 +789,16 @@ fn card(s: &Main, n: usize) -> El {
     }
     for group in entry.groups.clone() {
         let key = format!("pill-{id}-{group}");
+        let shown = s.filter.as_ref() == Some(&group);
+        let name = group.clone();
         meta = meta.child(pill(&group, p.fg.alpha(0.5), &p).key(key).on_press_tx(move |s: &mut Main, tx| {
-            s.show_filter(Some(group.clone()), tx);
+            s.show_filter(Some(name.clone()), tx);
         }));
+        if shown {
+            let key = format!("unfile-{id}-{group}");
+            let remove = icon_button(key, &icons::CLOSE, "Remove from group", faint, Color::TRANSPARENT).size(17.0, 17.0);
+            meta = meta.child(remove.on_press_tx(move |s: &mut Main, _| s.unfile(id, group.clone())));
+        }
     }
     if entry.manual {
         meta = meta.child(pill("manual", p.accent, &p));
@@ -715,6 +879,35 @@ fn nav(key: String, drawing: Option<&'static Icon>, label: String, count: i64, o
     item
 }
 
+/// The field a group is renamed in. Leaving it renames, as in the app.
+fn rename_field(rename: &Rename, p: &Palette) -> El {
+    let field = text_input(&rename.name, tok::TextStyle::new(13.0, 400.0).lh(22.0))
+        .key("rename-field")
+        .label("Group name")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(p.fg)
+        .caret(p.fg, p.accent.alpha(0.3))
+        .on_edit(|s: &mut Main| match &mut s.renaming {
+            Some(rename) => &mut rename.name,
+            None => &mut s.query,
+        })
+        .on_focus_change(|s: &mut Main, focused, _| {
+            if !focused && s.renaming.is_some() {
+                s.rename();
+                // A refused name is dropped rather than left in a field nobody is in.
+                s.renaming = None;
+            }
+        });
+    row().w_full().h(30.0).px(10.0).radius(8.0).center_y().fill(p.overlay.alpha(0.05)).border(1.0, p.highlight.alpha(0.25)).child(field)
+}
+
+/// A button on a group's row.
+fn group_button(key: String, drawing: &'static Icon, name: &'static str, ink: Color) -> El {
+    icon_button(key, drawing, name, ink, Color::TRANSPARENT).size(18.0, 18.0)
+}
+
 fn sidebar(s: &Main, p: &Palette) -> El {
     let counts = s.counts.as_ref();
     let all = counts.map_or(0, |c| c.all);
@@ -740,14 +933,53 @@ fn sidebar(s: &Main, p: &Palette) -> El {
     for group in s.list.groups.clone() {
         let count = counts.and_then(|c| c.groups.get(&group).copied()).unwrap_or(0);
         let on = s.filter.as_ref() == Some(&group);
-        let item = nav(format!("group-{group}"), None, group.clone(), count, on, s.secure.contains(&group), p);
-        groups = groups.child(item.on_press_tx(move |s: &mut Main, tx| s.show_filter(Some(group.clone()), tx)));
+        // The dialog has the field while it is open.
+        if let Some(rename) = s.renaming.as_ref().filter(|r| s.managing.is_none() && r.old == group) {
+            groups = groups.child(rename_field(rename, p));
+            continue;
+        }
+        let secure = s.secure.contains(&group);
+        let item = nav(format!("group-{group}"), None, group.clone(), count, on, secure, p).grow(1.0).min_w(0.0);
+        let lock = match secure {
+            true => "Stop keeping this group secure",
+            false => "Make secure: encrypt and keep out of history",
+        };
+        let faint = p.fg.alpha(0.4);
+        let (locked, renamed, deleted, shown) = (group.clone(), group.clone(), group.clone(), group.clone());
+        let actions = row()
+            .gap(1.0)
+            .group_opacity(0.0, 1.0)
+            .child(
+                group_button(format!("lock-group-{group}"), &icons::LOCK, lock, faint)
+                    .on_press_tx(move |s: &mut Main, _| s.toggle_secure(&locked)),
+            )
+            .child(
+                group_button(format!("rename-group-{group}"), &icons::EDIT, "Rename", faint)
+                    .on_press_tx(move |s: &mut Main, _| s.start_rename(&renamed)),
+            )
+            .child(
+                group_button(format!("delete-group-{group}"), &icons::DELETE, "Delete", faint)
+                    .on_press_tx(move |s: &mut Main, _| s.ask_delete_group(deleted.clone())),
+            );
+        let item = item.on_press_tx(move |s: &mut Main, tx| s.show_filter(Some(shown.clone()), tx));
+        groups = groups.child(row().w_full().center_y().hover_group().child(item).child(actions));
     }
     col()
         .w(SIDEBAR)
         .h_full()
         .child(built_in)
-        .child(col().w_full().px(12.0).py(4.0).child(text("GROUPS").font(small(9.0, 600.0)).color(p.fg.alpha(0.38))))
+        .child(
+            row()
+                .w_full()
+                .px(12.0)
+                .py(2.0)
+                .center_y()
+                .child(text("GROUPS").font(small(9.0, 600.0)).color(p.fg.alpha(0.38)).grow(1.0))
+                .child(
+                    group_button("manage-groups".into(), &icons::SAVE, "Manage groups", p.fg.alpha(0.55))
+                        .on_press_tx(|s: &mut Main, _| s.toggle_groups()),
+                ),
+        )
         .child(groups)
 }
 
@@ -933,6 +1165,102 @@ fn search_row(s: &Main, p: &Palette) -> El {
     line
 }
 
+fn groups_view(s: &Main, typed: &TextEdit, p: &Palette) -> El {
+    let note = |words: &'static str, size: f32| text(words).font(small(size, 500.0)).color(p.fg.alpha(0.35));
+    let title = col()
+        .grow(1.0)
+        .gap(2.0)
+        .child(text("Manage Groups").font(tok::TextStyle::new(14.0, 600.0)).color(p.fg))
+        .child(note("Create and organize your clips", 11.0));
+    let close = icon_button("close-groups".into(), &icons::CLOSE, "Close", p.fg.alpha(0.4), Color::TRANSPARENT)
+        .on_press_tx(|s: &mut Main, _| s.close_groups());
+    let field = text_input(typed, tok::TextStyle::new(13.0, 400.0).lh(26.0))
+        .key("create-name")
+        .label("New group name")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(p.fg.alpha(0.85))
+        .caret(p.fg, p.accent.alpha(0.3))
+        .placeholder("New group name\u{2026}", p.placeholder)
+        .on_edit(|s: &mut Main| match &mut s.managing {
+            Some(typed) => typed,
+            None => &mut s.query,
+        })
+        .on_input_change(|s: &mut Main, _| s.refused = None);
+    let boxed = row().h(36.0).grow(1.0).min_w(0.0).px(10.0).radius(8.0).center_y().fill(p.overlay.alpha(0.05));
+    let create = row()
+        .key("create-group")
+        .h(36.0)
+        .px(16.0)
+        .radius(8.0)
+        .center()
+        .fill(p.highlight)
+        .label("Create")
+        .child(text("Create").font(small(12.0, 600.0)).color(p.on_accent))
+        .on_press_tx(|s: &mut Main, _| s.create_group());
+    let mut panel = col()
+        .w_full()
+        .max_w(440.0)
+        .max_h(s.size.get().1 - 80.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(p.surface)
+        .border(1.0, p.overlay.alpha(0.12))
+        // A click inside the panel must not close it.
+        .on_press_tx(|_: &mut Main, _| {})
+        .child(row().w_full().center_y().child(title).child(close))
+        .child(row().w_full().gap(8.0).center_y().child(boxed.child(field)).child(create));
+    if let Some(reason) = &s.refused {
+        panel = panel.child(text(reason.clone()).font(type_::BODY).color(p.accent).wrap());
+    }
+    let mut list = col().key("managed").w_full().min_h(0.0).gap(6.0).scroll(ScrollSpec::default());
+    if s.list.groups.is_empty() {
+        list = list.child(
+            col().w_full().py(24.0).gap(4.0).items_center()
+                .child(note("No groups yet", 13.0))
+                .child(note("Create your first group above", 11.0)),
+        );
+    }
+    for group in s.list.groups.clone() {
+        let mut line = row()
+            .w_full()
+            .h(42.0)
+            .px(10.0)
+            .gap(10.0)
+            .radius(12.0)
+            .center_y()
+            .fill(p.overlay.alpha(0.03))
+            .child(icon(&icons::FOLDER, 14.0).color(p.accent.alpha(0.5)));
+        line = match s.renaming.as_ref().filter(|r| r.old == group) {
+            Some(rename) => line.child(rename_field(rename, p).grow(1.0)),
+            None => line.child(text(group.clone()).font(type_::BODY).color(p.fg.alpha(0.7)).grow(1.0).min_w(0.0).truncate()),
+        };
+        let faint = p.fg.alpha(0.4);
+        let (renamed, deleted) = (group.clone(), group.clone());
+        line = line
+            .child(
+                icon_button(format!("managed-rename-{group}"), &icons::EDIT, "Rename", faint, Color::TRANSPARENT)
+                    .on_press_tx(move |s: &mut Main, _| s.start_rename(&renamed)),
+            )
+            .child(
+                icon_button(format!("managed-delete-{group}"), &icons::DELETE, "Delete", faint, Color::TRANSPARENT)
+                    .on_press_tx(move |s: &mut Main, _| s.ask_delete_group(deleted.clone())),
+            );
+        list = list.child(line);
+    }
+    col()
+        .key("manage")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(p.scrim)
+        .modal(false, Main::close_groups)
+        .on_press_tx(|s: &mut Main, _| s.close_groups())
+        .padding(40.0)
+        .center()
+        .child(panel.child(list))
+}
+
 fn view(s: &Main, cx: &mut Cx<Main>) -> El {
     // Read here, so that a change in the settings shows at once.
     let look = Appearance::load(&s.db);
@@ -976,8 +1304,15 @@ fn view(s: &Main, cx: &mut Cx<Main>) -> El {
     if let Some(shown) = &s.preview {
         root = root.child(preview::view::<Main>(shown, s.palette(), s.size.get(), "copy"));
     }
-    if let Some((_, question)) = s.deleting {
-        root = root.child(confirm_view::<Main>(question, s.palette(), |s| s.deleting = None, Some(Main::confirm)));
+    if let Some(typed) = &s.managing {
+        root = root.child(groups_view(s, typed, &p));
+    }
+    let question = s.deleting.map(|(_, question)| question.to_owned()).or_else(|| {
+        let group = s.deleting_group.as_ref()?;
+        Some(format!("Delete group \"{group}\"? Items will NOT be deleted."))
+    });
+    if let Some(question) = question {
+        root = root.child(confirm_view::<Main>(question, s.palette(), Main::cancel, Some(Main::confirm)));
     }
     if let Some(picker) = &s.picker {
         root = root.child(picker::view::<Main>(picker, &s.list, s.palette()));
@@ -1019,6 +1354,10 @@ fn app(
                 preview: None,
                 picker: None,
                 deleting: None,
+                managing: None,
+                refused: None,
+                renaming: None,
+                deleting_group: None,
                 stack: Vec::new(),
                 stack_open: false,
                 paused: false,
@@ -1422,6 +1761,156 @@ mod tests {
         w.popup.update(|s, tx| s.serve(crate::browse::Request::Main, tx));
         w.settle();
         assert_eq!(w.popup.state.main.as_ref().map(|m| m.key()), Some(WINDOW));
+        w.close();
+    }
+
+    /// A group "Work" holding "alpha", and "beta" outside it.
+    fn work(db: &ClipboardDB) {
+        two(db);
+        db.create_group("Work".into()).unwrap();
+        let alpha = db.get_history(None).unwrap().iter().find(|i| i.raw_content == "alpha").unwrap().id;
+        db.add_to_group(alpha, "Work".into()).unwrap();
+    }
+
+    #[test]
+    fn the_sidebar_plus_and_command_g_open_the_groups_where_one_is_created() {
+        let mut w = Windows::open("create-group", |_| {});
+        assert!(w.main.find("manage-groups").is_some());
+        w.click("manage-groups");
+        assert!(w.shows("Manage Groups") && w.shows("No groups yet") && w.shows("Create your first group above"));
+        w.typed("  Work ");
+        w.plain(Key::Enter);
+        assert_eq!(w.db.get_categories().unwrap(), ["Work"]);
+        assert!(!w.shows("No groups yet"));
+        w.typed("Home");
+        w.click("create-group");
+        assert_eq!(w.db.get_categories().unwrap(), ["Home", "Work"]);
+        assert_eq!(w.popup.state.list.groups, ["Home", "Work"]);
+        w.plain(Key::Escape);
+        assert!(!w.shows("Manage Groups") && w.main.find("group-Home").is_some());
+        w.ctrl('g');
+        assert!(w.shows("Manage Groups"));
+        w.ctrl('g');
+        assert!(!w.shows("Manage Groups"));
+        // The search has the keyboard again.
+        w.typed("x");
+        assert_eq!(w.main.state.query.text, "x");
+        w.close();
+    }
+
+    #[test]
+    fn a_built_in_name_is_refused_for_a_new_or_renamed_group() {
+        let mut w = Windows::open("built-in", |db| {
+            work(db);
+            db.insert_auto_grouped_content("text", "git status".into(), vec![("Git".into(), 1.0)], false).unwrap();
+        });
+        let system = "git";
+        let refusal = format!("\u{201c}{system}\u{201d} is a built-in group. Choose another name.");
+        w.click("manage-groups");
+        w.typed(system);
+        w.plain(Key::Enter);
+        assert!(w.shows(&refusal));
+        assert_eq!(w.db.get_categories().unwrap(), ["Work"]);
+        w.plain(Key::Escape);
+        w.click("rename-group-Work");
+        w.ctrl('a');
+        w.typed(system);
+        w.plain(Key::Enter);
+        assert!(w.shows(&refusal));
+        assert_eq!(w.db.get_categories().unwrap(), ["Work"]);
+        w.close();
+    }
+
+    #[test]
+    fn a_group_is_renamed_in_place_and_the_shown_one_follows() {
+        let mut w = Windows::open("rename-group", work);
+        let alpha = w.id("alpha");
+        w.click("group-Work");
+        w.popup.state.group = Some("Work".to_owned());
+        w.click("rename-group-Work");
+        w.typed("shop");
+        w.plain(Key::Enter);
+        assert_eq!(w.db.get_categories().unwrap(), ["Workshop"]);
+        assert_eq!((w.main.state.filter.as_deref(), w.ids()), (Some("Workshop"), vec![alpha]));
+        assert_eq!(w.popup.state.group, None);
+        // Esc keeps the name and the window.
+        w.click("rename-group-Workshop");
+        w.typed("x");
+        w.plain(Key::Escape);
+        assert_eq!(w.db.get_categories().unwrap(), ["Workshop"]);
+        assert!(w.main.find("rename-field").is_none());
+        // Leaving the field renames, also from the groups dialog.
+        w.click("manage-groups");
+        w.click("managed-rename-Workshop");
+        w.typed("2");
+        w.click("create-name");
+        assert_eq!(w.db.get_categories().unwrap(), ["Workshop2"]);
+        w.close();
+    }
+
+    #[test]
+    fn deleting_a_group_asks_and_keeps_its_entries() {
+        let mut w = Windows::open("delete-group", work);
+        w.click("group-Work");
+        w.click("delete-group-Work");
+        assert!(w.shows("Delete group \"Work\"? Items will NOT be deleted."));
+        w.plain(Key::Escape);
+        assert_eq!(w.db.get_categories().unwrap(), ["Work"]);
+        w.click("manage-groups");
+        w.click("managed-delete-Work");
+        w.plain(Key::Enter);
+        assert!(w.db.get_categories().unwrap().is_empty());
+        assert!(w.shows("Group \"Work\" deleted"));
+        assert_eq!((w.main.state.filter.as_deref(), w.ids().len()), (None, 2));
+        assert!(w.popup.state.list.groups.is_empty() && w.copied.borrow().is_empty());
+        w.close();
+    }
+
+    #[test]
+    fn making_a_group_secure_encrypts_it_and_closes_what_showed_it() {
+        let mut w = Windows::open("secure-group", work);
+        let alpha = w.id("alpha");
+        w.popup.state.picked = w.popup.state.list.entries.iter().position(|e| e.id == alpha).unwrap();
+        w.popup.state.open_preview();
+        w.click("lock-group-Work");
+        assert_eq!(w.db.secure_groups().unwrap(), ["Work"]);
+        assert!(w.db.get_item_payload(alpha).unwrap().1.starts_with("enc:v1:"));
+        assert!(w.shows("Group encrypted and kept out of history"));
+        assert!(w.popup.state.preview.is_none() && w.popup.state.list.entries.len() == 1);
+        assert!(!w.shows("alpha") && w.main.find("secure-Work").is_some());
+        w.click("lock-group-Work");
+        assert!(w.db.secure_groups().unwrap().is_empty());
+        assert!(w.shows("Group is no longer secure"));
+        // As in the app, what was encrypted stays so.
+        assert!(w.db.get_item_payload(alpha).unwrap().1.starts_with("enc:v1:") && !w.shows("alpha"));
+        w.close();
+    }
+
+    #[test]
+    fn a_group_with_images_cannot_be_made_secure() {
+        let mut w = Windows::open("secure-image", |db| {
+            let id = db.insert_image("hash", b"png", b"thumb").unwrap();
+            db.create_group("Work".into()).unwrap();
+            db.add_to_group(id, "Work".into()).unwrap();
+        });
+        w.click("lock-group-Work");
+        assert!(w.shows("Failed: Remove images and files from this group first"));
+        assert!(w.db.secure_groups().unwrap().is_empty());
+        w.close();
+    }
+
+    #[test]
+    fn the_shown_groups_tag_removes_the_entry_from_it() {
+        let mut w = Windows::open("unfile", work);
+        let alpha = w.id("alpha");
+        let tag = format!("unfile-{alpha}-Work");
+        assert!(w.main.find(&tag).is_none());
+        w.click("group-Work");
+        w.click(&tag);
+        assert!(w.ids().is_empty() && w.copied.borrow().is_empty());
+        assert_eq!(w.db.get_categories().unwrap(), ["Work"]);
+        assert_eq!(w.db.sidebar_counts().unwrap().groups["Work"], 0);
+        assert!(w.popup.state.list.entries.iter().any(|e| e.id == alpha && e.groups.is_empty()));
         w.close();
     }
 

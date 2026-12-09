@@ -555,16 +555,18 @@ impl ClipboardDB {
     }
 
     pub fn rename_group(&self, old_name: String, new_name: String) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
-        conn.execute(
+        let mut conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // A name already taken must leave the entries' category as it was.
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE history SET category = ?1 WHERE category = ?2",
             params![new_name, old_name],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE groups SET name = ?1 WHERE name = ?2",
             params![new_name, old_name],
         )?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn export_group(&self, name: String, path: std::path::PathBuf) -> Result<()> {
@@ -1532,6 +1534,27 @@ impl ClipboardDB {
         Ok(())
     }
 
+    /// Marks a group as secure, encrypting its entries at once, or stops doing so, which
+    /// decrypts nothing. The key is asked for before anything changes, so that a group is
+    /// never left secure with clear text in it for want of one.
+    pub fn set_group_secure_and_seal(
+        &self,
+        name: &str,
+        secure: bool,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<(), String> {
+        if !secure {
+            self.set_group_secure(name, false).map_err(|e| e.to_string())?;
+            return self.seal_secure_groups(key);
+        }
+        if self.group_has_non_text(name).map_err(|e| e.to_string())? {
+            return Err("Remove images and files from this group first".to_string());
+        }
+        let key = key()?;
+        self.set_group_secure(name, true).map_err(|e| e.to_string())?;
+        self.seal_secure_items(&key).map_err(|e| e.to_string())
+    }
+
     /// Whether a group holds entries that cannot be encrypted (images, files).
     pub fn group_has_non_text(&self, name: &str) -> Result<bool> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -2015,6 +2038,49 @@ mod tests {
         assert!(db.in_secure_group(secret).unwrap());
         assert!(crate::crypto::is_encrypted(&db.get_item_payload(secret).unwrap().1));
         assert_eq!(db.get_item_payload(plain).unwrap().1, "note");
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn making_a_group_secure_seals_it_and_refuses_images_or_a_missing_key() {
+        let (dir, db) = on_disk("group-secure");
+        let secret = db.insert_item("hunter2".into(), None).unwrap();
+        let image = db.insert_image("hash", b"png", b"thumb").unwrap();
+        db.create_group("Vault".into()).unwrap();
+        db.add_to_group(secret, "Vault".into()).unwrap();
+        db.add_to_group(image, "Vault".into()).unwrap();
+
+        let refused = db.set_group_secure_and_seal("Vault", true, || Ok([7; 32]));
+        assert_eq!(refused, Err("Remove images and files from this group first".to_string()));
+        db.remove_from_group(image, "Vault".into()).unwrap();
+        let keyless = db.set_group_secure_and_seal("Vault", true, || Err("no key".to_string()));
+        assert_eq!(keyless, Err("no key".to_string()));
+        assert!(db.secure_groups().unwrap().is_empty());
+        assert_eq!(db.get_item_payload(secret).unwrap().1, "hunter2");
+
+        db.set_group_secure_and_seal("Vault", true, || Ok([7; 32])).unwrap();
+        assert!(crate::crypto::is_encrypted(&db.get_item_payload(secret).unwrap().1));
+        // Without secure groups the key is not asked for, and nothing is decrypted.
+        db.set_group_secure_and_seal("Vault", false, || panic!("no key needed")).unwrap();
+        assert!(db.secure_groups().unwrap().is_empty());
+        assert!(crate::crypto::is_encrypted(&db.get_item_payload(secret).unwrap().1));
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refused_rename_changes_nothing() {
+        let (dir, db) = on_disk("group-rename-taken");
+        let id = db.insert_item("note".into(), None).unwrap();
+        db.create_group("Work".into()).unwrap();
+        db.create_group("Home".into()).unwrap();
+        db.set_category(id, "Work".into()).unwrap();
+
+        assert!(db.rename_group("Work".into(), "Home".into()).is_err());
+
+        let item = db.get_items_by_ids(&[id]).unwrap().remove(0);
+        assert_eq!(item.category.as_deref(), Some("Work"));
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }

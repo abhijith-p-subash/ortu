@@ -47,9 +47,9 @@ pub fn icon_button(key: String, drawing: &'static Icon, name: &'static str, ink:
         .child(icon(drawing, 14.0).color(ink))
 }
 
-/// The question before deleting an entry. A click outside cancels. The popup names only the
+/// The question before deleting an entry or a group. A click outside cancels. The popup names only the
 /// keys; the main window has buttons, given as what confirming does.
-pub fn confirm_view<S: 'static>(question: &'static str, p: Palette, cancel: fn(&mut S), confirm: Option<fn(&mut S)>) -> El {
+pub fn confirm_view<S: 'static>(question: impl Into<String>, p: Palette, cancel: fn(&mut S), confirm: Option<fn(&mut S)>) -> El {
     let keys = row().w_full().center_y().justify_end();
     let keys = match confirm {
         // Keys, not buttons: a click anywhere cancels, so neither may look clickable.
@@ -80,7 +80,7 @@ pub fn confirm_view<S: 'static>(question: &'static str, p: Palette, cancel: fn(&
         .radius(16.0)
         .fill(p.surface)
         .border(1.0, p.overlay.alpha(0.12))
-        .child(text(question).font(type_::BODY.lh(20.0)).color(p.fg.alpha(0.7)).wrap())
+        .child(text(question.into()).font(type_::BODY.lh(20.0)).color(p.fg.alpha(0.7)).wrap())
         .child(keys);
     if confirm.is_some() {
         // A click inside the panel must not cancel.

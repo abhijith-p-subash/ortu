@@ -68,6 +68,13 @@ pub fn file(db: &ClipboardDB, data_dir: &Path, id: i64, choice: &Choice) -> Resu
     db.add_to_group_and_seal(id, choice.name(), || crypto::get_or_create_key(data_dir))
 }
 
+/// Why a typed name cannot be a group of the user's.
+pub fn reserved(system: &[String], typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let taken = system.iter().any(|g| g.eq_ignore_ascii_case(typed));
+    taken.then(|| format!("\u{201c}{typed}\u{201d} is a built-in group. Choose another name."))
+}
+
 fn key(choice: &Choice) -> String {
     match choice {
         Choice::Existing(name) => format!("pick-{name}"),
@@ -145,9 +152,7 @@ pub fn view<S: Picks>(picker: &Picker, listing: &Listing, p: Palette) -> El {
     if let Some(error) = &picker.error {
         panel = panel.child(text(error.clone()).key("picker-error").font(type_::BODY).color(p.accent).wrap());
     }
-    let typed = picker.name.text.trim();
-    if listing.system.iter().any(|g| g.eq_ignore_ascii_case(typed)) {
-        let reserved = format!("\u{201c}{typed}\u{201d} is a built-in group. Choose another name.");
+    if let Some(reserved) = reserved(&listing.system, &picker.name.text) {
         panel = panel.child(text(reserved).font(type_::BODY).color(p.fg.alpha(0.55)).wrap());
     }
     col()

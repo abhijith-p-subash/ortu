@@ -105,12 +105,8 @@ pub fn get_secure_groups(app: AppHandle) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub fn set_group_secure(app: AppHandle, name: String, secure: bool) -> Result<(), String> {
-    let db = app.state::<ClipboardDB>();
-    if secure && db.group_has_non_text(&name).map_err(|e| e.to_string())? {
-        return Err("Remove images and files from this group first".to_string());
-    }
-    db.set_group_secure(&name, secure).map_err(|e| e.to_string())?;
-    seal_secure_groups(&app)
+    app.state::<ClipboardDB>()
+        .set_group_secure_and_seal(&name, secure, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]

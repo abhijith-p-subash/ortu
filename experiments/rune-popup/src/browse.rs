@@ -70,6 +70,8 @@ pub enum Action {
     ToggleSize,
     /// Open the settings window.
     Settings,
+    /// Open or close the groups dialog of the main window.
+    ManageGroups,
     PickMove(Move),
     /// Add the entry to the highlighted group.
     Pick,
@@ -177,11 +179,15 @@ fn chord_of(ev: &KeyEvent) -> Option<char> {
 }
 
 /// What a key does in the main window, as in `src/routes/+page.svelte`: Ctrl or Cmd+C adds to
-/// a group, Esc closes the window also while a group is shown, and the popup's filter and
+/// a group, Ctrl or Cmd+G manages the groups, Esc closes the window also while a group is shown, and the popup's filter and
 /// size keys are not there.
 pub fn main_action(ev: &KeyEvent, cx: Context) -> Option<Action> {
-    if cx.mode == Mode::List && chord_of(ev) == Some('c') {
-        return Some(Action::File);
+    if cx.mode == Mode::List {
+        match chord_of(ev) {
+            Some('c') => return Some(Action::File),
+            Some('g') => return Some(Action::ManageGroups),
+            _ => {}
+        }
     }
     match action(ev, Context { in_group: false, ..cx }) {
         Some(Action::Filter(_) | Action::ResetSize | Action::ToggleSize) => None,

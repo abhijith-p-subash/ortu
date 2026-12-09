@@ -21,6 +21,7 @@ stroked!(GEAR, r#"<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/>
 stroked!(STACK, r#"<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>"#);
 stroked!(PIN, r#"<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>"#);
 stroked!(SAVE, r#"<path d="M12 5v14M5 12h14"/>"#);
+stroked!(EDIT, r#"<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>"#);
 stroked!(DELETE, r#"<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>"#);
 stroked!(TEXT, r#"<path d="M4 6h16M4 12h16M4 18h10"/>"#);
 stroked!(IMAGES, r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/>"#);

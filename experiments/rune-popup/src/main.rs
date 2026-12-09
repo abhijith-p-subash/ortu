@@ -124,6 +124,10 @@ impl Popup {
     /// selection stays on its entry, and whatever showed a deleted one closes.
     fn reread(&mut self) {
         let selected = self.selected();
+        // The open group may have been renamed or deleted from the main window.
+        if self.group.as_ref().is_some_and(|group| self.db.get_categories().is_ok_and(|all| !all.contains(group))) {
+            self.group = None;
+        }
         self.reload();
         if let Some(n) = self.list.entries.iter().position(|e| Some(e.id) == selected) {
             self.picked = self.list.offered.len() + n;
@@ -487,7 +491,7 @@ impl Popup {
             Action::LeaveGroup => self.leave_group(tx),
             Action::Close => tx.close_window(),
             // `File` is a main window key.
-            Action::File | Action::Ignore => {}
+            Action::File | Action::ManageGroups | Action::Ignore => {}
         }
         true
     }
