@@ -28,7 +28,10 @@ mod ui;
 
 use std::cell::Cell;
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+#[cfg(windows)]
+use std::net::{TcpListener as Listener, TcpStream as Stream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock, Weak};
@@ -972,24 +975,51 @@ impl Picks for Popup {
 
 fn default_data_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    if cfg!(target_os = "macos") {
+    if cfg!(windows) {
+        // The Tauri app's folder: %APPDATA%\com.ortu.clipboard.
+        let roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Roaming"));
+        roaming.join("com.ortu.clipboard")
+    } else if cfg!(target_os = "macos") {
         home.join("Library/Application Support/com.ortu.clipboard")
     } else {
         home.join(".local/share/com.ortu.clipboard")
     }
 }
 
-fn socket_path() -> PathBuf {
+/// Where the resident instance listens for requests: a socket file on Unix.
+#[cfg(unix)]
+fn bind_instance() -> std::io::Result<Listener> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    dir.join("ortu-rune-popup.sock")
+    let path = dir.join("ortu-rune-popup.sock");
+    let _ = std::fs::remove_file(&path);
+    Listener::bind(path)
+}
+
+#[cfg(unix)]
+fn connect_instance() -> std::io::Result<Stream> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    Stream::connect(dir.join("ortu-rune-popup.sock"))
+}
+
+/// Windows has no Unix sockets in std: the instance listens on a loopback port.
+/// A second instance cannot bind it, which also keeps the instance single.
+#[cfg(windows)]
+const INSTANCE_ADDR: (&str, u16) = ("127.0.0.1", 47635);
+
+#[cfg(windows)]
+fn bind_instance() -> std::io::Result<Listener> {
+    Listener::bind(INSTANCE_ADDR)
+}
+
+#[cfg(windows)]
+fn connect_instance() -> std::io::Result<Stream> {
+    Stream::connect(INSTANCE_ADDR)
 }
 
 fn listen(me: AppHandle<Popup>) {
-    let path = socket_path();
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let listener = match bind_instance() {
         Ok(listener) => listener,
-        Err(e) => return eprintln!("cannot listen on {}: {e}", path.display()),
+        Err(e) => return eprintln!("cannot listen for requests: {e}"),
     };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -1059,7 +1089,7 @@ fn prune_every(period: Duration, db: Weak<ClipboardDB>, me: AppHandle<Popup>) {
 
 /// Asks the resident instance to do something.
 fn ask(request: Request) -> std::io::Result<()> {
-    UnixStream::connect(socket_path())?.write_all(request.message().as_bytes())
+    connect_instance()?.write_all(request.message().as_bytes())
 }
 
 fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popup, Waker)>) -> App<Popup> {
@@ -1160,6 +1190,12 @@ fn main() {
             // Not the installed app's keys.
             .global_shortcut("cmd+ctrl+b", |s, _| s.paste_next())
             .global_shortcut("cmd+ctrl+c", |s, _| s.copy_to_stack());
+        // The Tauri app's defaults.
+        #[cfg(windows)]
+        let app = app
+            .global_shortcut("alt+v", |s, tx| s.open(tx))
+            .global_shortcut("alt+shift+v", |s, _| s.paste_next())
+            .global_shortcut("ctrl+shift+c", |s, _| s.copy_to_stack());
         // niri floats it with a window rule on the app id.
         let window = WindowOptions { borderless: true, min_size: Some(browse::MIN_SIZE), visible: !hidden, ..Default::default() };
         // On macOS the panel starts hidden and opens on the active Space,

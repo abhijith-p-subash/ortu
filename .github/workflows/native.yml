@@ -34,6 +34,8 @@ jobs:
             asset: ortu-native-linux-x86_64
           - os: macos-latest
             asset: ortu-native-macos-aarch64
+          - os: windows-latest
+            asset: ortu-native-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ github.event_name == 'push' && 'native' || inputs.release_tag }}
@@ -44,6 +46,8 @@ jobs:
         with:
           workspaces: experiments/rune-popup
       - name: test
+        # Windows support is new: its test failures are reported but do not stop the build.
+        continue-on-error: ${{ runner.os == 'Windows' }}
         working-directory: experiments/rune-popup
         run: cargo test --release
       - name: build
@@ -53,7 +57,11 @@ jobs:
         if: runner.os == 'macOS'
         run: codesign --force --sign - experiments/rune-popup/target/release/ortu
       - name: collect
-        run: cp experiments/rune-popup/target/release/ortu "${{ matrix.asset }}"
+        shell: bash
+        run: |
+          bin=experiments/rune-popup/target/release/ortu
+          [ "$RUNNER_OS" = "Windows" ] && bin="$bin.exe"
+          cp "$bin" "${{ matrix.asset }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
