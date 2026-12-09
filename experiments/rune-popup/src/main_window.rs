@@ -38,6 +38,10 @@ const APP_ID: &str = "ortu-rune-main";
 const SIZE: (f32, f32) = (1000.0, 700.0);
 const MIN_SIZE: (f32, f32) = (640.0, 420.0);
 const SIDEBAR: f32 = 192.0;
+/// macOS: a standard titled window. The default draws the content under the
+/// title bar, where the close, minimise and zoom buttons cover the first row.
+const NATIVE_TITLEBAR: rune::Chrome = rune::Chrome { full_size_content: false, ..rune::Chrome::DEFAULT };
+
 const HEADER: f32 = 44.0;
 /// What a card takes in the list, to estimate rows not drawn yet and page jumps.
 const ROW: f32 = 92.0;
@@ -1879,7 +1883,7 @@ fn app(
     setup: Option<fn(&mut Main, Waker)>,
 ) -> App<Main> {
     let spec = AppSpec::<Main> { setup, ..AppSpec::new("Ortu", SIZE, || unreachable!(), view) };
-    let app = App::new(spec).app_id(APP_ID);
+    let app = App::new(spec).chrome(NATIVE_TITLEBAR).app_id(APP_ID);
     let me = app.handle();
     app.on_key_capture(Main::key)
         .init(move || {

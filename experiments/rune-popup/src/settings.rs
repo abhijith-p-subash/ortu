@@ -118,9 +118,14 @@ fn action(ev: &KeyEvent) -> Option<Action> {
     Some(Action::Scroll(to))
 }
 
+/// macOS: a standard titled window. The default draws the content under the
+/// title bar, where the close, minimise and zoom buttons cover the first row.
+const NATIVE_TITLEBAR: rune::Chrome = rune::Chrome { full_size_content: false, ..rune::Chrome::DEFAULT };
+
 fn app(db: Arc<ClipboardDB>, popup: AppHandle<Popup>) -> App<Settings> {
     let spec = AppSpec::<Settings>::new(TITLE, SIZE, || unreachable!(), view);
     App::new(spec)
+        .chrome(NATIVE_TITLEBAR)
         .app_id(APP_ID)
         .tab_visits_controls(true)
         .on_key_capture(Settings::key)
