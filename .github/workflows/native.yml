@@ -34,9 +34,13 @@ jobs:
             asset: ortu-native-linux-x86_64
           - os: macos-15
             asset: ortu-native-macos-aarch64
+            # GitHub's arm64 macOS runners are often short of capacity and cancel
+            # the job from the queue. Retry just that job: gh run rerun <id> --failed
+            optional: true
           - os: windows-latest
             asset: ortu-native-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional == true }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
