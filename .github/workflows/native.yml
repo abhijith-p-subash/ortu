@@ -32,7 +32,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             asset: ortu-native-linux-x86_64
-          - os: macos-latest
+          - os: macos-15
             asset: ortu-native-macos-aarch64
           - os: windows-latest
             asset: ortu-native-windows-x86_64.exe
