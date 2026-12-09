@@ -18,6 +18,20 @@ The release is filled by the manual `native build` workflow, so the command
 works only after that workflow has run once. Back up first (step 2 below), then
 skip to step 3.
 
+### Windows 10/11 (64-bit)
+
+```powershell
+irm https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.ps1 | iex
+```
+
+Installs `%LOCALAPPDATA%\Programs\Ortu\ortu.exe`, a Start menu entry (opens the
+main window) and a start-at-login entry (`--hidden`; set `ORTU_NO_AUTOSTART=1`
+first to skip it). Run it again to update; a running copy is stopped and
+restarted. The data folder is `%APPDATA%\com.ortu.clipboard`, the one the Tauri
+build uses. Default shortcuts: `Alt+V` popup, `Alt+Shift+V` paste next,
+`Ctrl+Shift+C` copy to the stack. Windows SmartScreen may warn: the file is not
+signed.
+
 ## 1. Build from source
 
 

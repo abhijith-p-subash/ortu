@@ -217,7 +217,7 @@ See the full breakdown in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Install
 
-**Native build (this branch):** `curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh` on Linux x86_64 and macOS Apple silicon; run it again to update. Details, backup and a build-from-source path are in **[docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md)**, written so you can hand it to a coding agent. Windows is not supported by the native build yet.
+**Native build (this branch):** `curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh` on Linux x86_64 and macOS Apple silicon; run it again to update. Details, backup and a build-from-source path are in **[docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md)**, written so you can hand it to a coding agent. On Windows (64-bit): `irm https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.ps1 | iex`.
 
 The packages below are still the Tauri build.
 
