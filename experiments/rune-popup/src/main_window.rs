@@ -320,6 +320,10 @@ impl Main {
     }
 
     fn ask_delete_group(&mut self, group: String) {
+        // Pressing the button leaves a rename field first, which may have renamed this group.
+        if !self.db.get_categories().is_ok_and(|groups| groups.contains(&group)) {
+            return;
+        }
         self.deleting_group = Some(group);
     }
 
@@ -1818,6 +1822,16 @@ mod tests {
         w.plain(Key::Enter);
         assert!(w.shows(&refusal));
         assert_eq!(w.db.get_categories().unwrap(), ["Work"]);
+        w.close();
+    }
+
+    #[test]
+    fn the_old_name_of_a_renamed_group_is_never_reported_deleted() {
+        let mut w = Windows::open("rename-delete", work);
+        w.main.state.ask_delete_group("Gone".into());
+        assert!(w.main.state.deleting_group.is_none());
+        w.main.state.ask_delete_group("Work".into());
+        assert!(w.main.state.deleting_group.is_some());
         w.close();
     }
 
