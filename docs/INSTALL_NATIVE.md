@@ -8,6 +8,11 @@ replacing anything; do not touch other machines.
 
 ## 1. Build
 
+Or skip the build: the manual workflow `native build` (`.github/workflows/native.yml`)
+produces `ortu-native-linux-x86_64` and `ortu-native-macos-aarch64` as artifacts,
+and can attach them to a release. Download the one for this machine, `chmod +x`
+it, and continue at step 2. It has not been run yet.
+
 ```sh
 git clone -b experiment/rune-popup https://github.com/rafaelameijeiras/ortu.git
 cd ortu/experiments/rune-popup

@@ -1,0 +1,53 @@
+name: "native build"
+
+# Builds the native (Rune) app. Manual only: it never runs on push and never
+# touches the Tauri release workflow. Give `release_tag` to attach the files to
+# an existing release; without it they are kept as workflow artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag to attach the files to (optional)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: ortu-native-linux-x86_64
+          - os: macos-latest
+            asset: ortu-native-macos-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/rune-popup
+      - name: test
+        working-directory: experiments/rune-popup
+        run: cargo test --release
+      - name: build
+        working-directory: experiments/rune-popup
+        run: cargo build --release
+      - name: sign ad hoc (macOS)
+        if: runner.os == 'macOS'
+        run: codesign --force --sign - experiments/rune-popup/target/release/ortu
+      - name: collect
+        run: cp experiments/rune-popup/target/release/ortu "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+      - name: attach to the release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release_tag }}" "${{ matrix.asset }}" --clobber
