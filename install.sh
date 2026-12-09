@@ -1,64 +1,73 @@
 #!/bin/sh
-# Installs or updates Ortu on Linux (x86_64) into ~/.local.
+# Installs or updates the native Ortu on Linux (x86_64) and macOS (Apple silicon) into ~/.local.
 #   curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh
+# Run it again to update. The binary comes from the rolling "native" release.
 set -eu
 
 REPO="rafaelameijeiras/ortu"
-ASSET="ortu-linux-x86_64"
 BIN_DIR="${ORTU_BIN_DIR:-$HOME/.local/bin}"
-APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-ICON="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps/ortu.png"
-ICON_URL="${ORTU_ICON_URL:-https://raw.githubusercontent.com/$REPO/main/src-tauri/icons/128x128.png}"
-URL="${ORTU_URL:-https://github.com/$REPO/releases/latest/download/$ASSET}"
+BASE_URL="${ORTU_BASE_URL:-https://github.com/$REPO/releases/download/native}"
 
 main() {
-    [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] || {
-        echo "Ortu: this installer only supports Linux x86_64." >&2
-        exit 1
-    }
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) ASSET="ortu-native-linux-x86_64" ;;
+        Darwin-arm64) ASSET="ortu-native-macos-aarch64" ;;
+        *)
+            echo "Ortu: this installer supports Linux x86_64 and macOS on Apple silicon." >&2
+            exit 1
+            ;;
+    esac
 
-    mkdir -p "$BIN_DIR" "$APPS_DIR"
+    mkdir -p "$BIN_DIR"
     tmp=$(mktemp "$BIN_DIR/.ortu.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
-    curl -fSL --progress-bar -o "$tmp" "$URL"
+    curl -fSL --progress-bar -o "$tmp" "${ORTU_URL:-$BASE_URL/$ASSET}"
     chmod 755 "$tmp"
+    if [ "$(uname -s)" = "Darwin" ]; then
+        xattr -d com.apple.quarantine "$tmp" 2>/dev/null || true
+        codesign --force --sign - "$tmp" 2>/dev/null || true
+    fi
     # Rename over the old binary so a running instance does not block the update.
     mv "$tmp" "$BIN_DIR/ortu"
 
-    mkdir -p "$(dirname "$ICON")"
-    curl -fsSL -o "$ICON" "$ICON_URL" || echo "Ortu: could not download the icon." >&2
+    if [ "$(uname -s)" = "Linux" ]; then
+        install_linux_entry
+    fi
 
-    cat >"$APPS_DIR/ortu.desktop" <<EOF
+    echo "Installed $BIN_DIR/ortu"
+    echo "Start it with: $BIN_DIR/ortu --hidden &   (a running Ortu keeps the old version until restarted)"
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) ;;
+        *) echo "Add $BIN_DIR to your PATH to run it as: ortu" ;;
+    esac
+    check_dependencies
+}
+
+install_linux_entry() {
+    apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    icon="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps/ortu.png"
+    icon_url="${ORTU_ICON_URL:-https://raw.githubusercontent.com/$REPO/main/src-tauri/icons/128x128.png}"
+    mkdir -p "$apps" "$(dirname "$icon")"
+    curl -fsSL -o "$icon" "$icon_url" || echo "Ortu: could not download the icon." >&2
+    cat >"$apps/ortu.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Ortu
 Comment=Clipboard manager
-Exec=$BIN_DIR/ortu
+Exec=$BIN_DIR/ortu --main
 Terminal=false
-Icon=$ICON
+Icon=$icon
 Categories=Utility;
 EOF
-
-    echo "Installed $BIN_DIR/ortu"
-    check_dependencies
 }
 
 check_dependencies() {
-    missing=""
-    command -v wtype >/dev/null 2>&1 || missing="wtype"
-    libs=$(ldd "$BIN_DIR/ortu" 2>/dev/null | awk '/not found/ { print $1 }')
-    # The tray icon library is loaded at runtime, so ldd does not list it.
-    if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p; } | grep -q 'appindicator3\.so'; then
-        libs="$libs libayatana-appindicator3.so.1"
-    fi
-    libs=$(echo $libs)
-
-    [ -z "$missing$libs" ] && return 0
-
+    [ "$(uname -s)" = "Linux" ] || return 0
+    command -v wtype >/dev/null 2>&1 && return 0
     echo
-    echo "WARNING: missing dependencies:$([ -n "$missing" ] && echo " $missing")${libs:+ $libs}"
-    echo "  Arch:   sudo pacman -S --needed webkit2gtk-4.1 gtk3 libayatana-appindicator wtype"
-    echo "  Fedora: sudo dnf install webkit2gtk4.1 gtk3 libayatana-appindicator-gtk3 wtype"
+    echo "NOTE: on Wayland, pasting needs wtype."
+    echo "  Arch:   sudo pacman -S --needed wtype"
+    echo "  Fedora: sudo dnf install wtype"
 }
 
 main "$@"

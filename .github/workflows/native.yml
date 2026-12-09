@@ -1,14 +1,16 @@
 name: "native build"
 
 # Builds the native (Rune) app. Manual only: it never runs on push and never
-# touches the Tauri release workflow. Give `release_tag` to attach the files to
-# an existing release; without it they are kept as workflow artifacts.
+# touches the Tauri release workflow. The files go to the rolling `native`
+# release, which install.sh downloads from; clear `release_tag` to keep them
+# only as workflow artifacts.
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing release tag to attach the files to (optional)"
+        description: "Release tag to attach the files to (created if missing); empty keeps artifacts only"
         required: false
+        default: "native"
         type: string
 
 permissions:
@@ -50,4 +52,6 @@ jobs:
         if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.release_tag }}" "${{ matrix.asset }}" --clobber
+        run: |
+          gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.release_tag }}" --prerelease --title "Native build (rolling)" --notes "Latest native build, replaced on every run. Installed by install.sh." || gh release view "${{ inputs.release_tag }}" >/dev/null
+          gh release upload "${{ inputs.release_tag }}" "${{ matrix.asset }}" --clobber

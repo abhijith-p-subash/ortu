@@ -6,12 +6,20 @@ the `experiment/rune-popup` branch, until packaged releases exist. Linux and mac
 Rules for the agent: never print clipboard or database contents; back up before
 replacing anything; do not touch other machines.
 
-## 1. Build
+## Quick install (Linux x86_64, macOS Apple silicon)
 
-Or skip the build: the manual workflow `native build` (`.github/workflows/native.yml`)
-produces `ortu-native-linux-x86_64` and `ortu-native-macos-aarch64` as artifacts,
-and can attach them to a release. Download the one for this machine, `chmod +x`
-it, and continue at step 2. It has not been run yet.
+```sh
+curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh
+```
+
+It downloads the binary from the rolling `native` release into `~/.local/bin/ortu`
+and, on Linux, adds a menu entry. Run it again to update, then restart Ortu.
+The release is filled by the manual `native build` workflow, so the command
+works only after that workflow has run once. Back up first (step 2 below), then
+skip to step 3.
+
+## 1. Build from source
+
 
 ```sh
 git clone -b experiment/rune-popup https://github.com/rafaelameijeiras/ortu.git
