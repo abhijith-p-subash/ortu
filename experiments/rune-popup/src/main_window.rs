@@ -183,13 +183,17 @@ impl Main {
         self.counts = self.db.sidebar_counts().inspect_err(|e| eprintln!("cannot count the history: {e}")).ok();
         self.secure = self.db.secure_groups().unwrap_or_default();
         self.lines = lines(&self.list.entries, Local::now());
+        let mut files_read = 0;
         self.thumbs = self
             .list
             .entries
             .iter()
             .map(|e| {
-                let thumb = self.db.get_blob_thumb(e.image.as_ref()?).ok()?;
-                Some(self.cache.as_ref()?.load(thumb))
+                let bytes = match &e.image {
+                    Some(hash) => self.db.get_blob_thumb(hash).ok()?,
+                    None => file_picture(e, &mut files_read)?,
+                };
+                Some(self.cache.as_ref()?.load(bytes))
             })
             .collect();
         self.picked = self.picked.min(self.list.entries.len().saturating_sub(1));
@@ -1125,7 +1129,8 @@ fn content(s: &Main, n: usize, p: &Palette) -> El {
             }
             body.child(masked)
         }
-        Preview::Text(paths) if entry.files => paths.lines().fold(body, |body, path| {
+        Preview::Text(paths) if entry.files => {
+            let body = paths.lines().fold(body, |body, path| {
             let name = base_name(path);
             let badge = row()
                 .size(36.0, 24.0)
@@ -1135,7 +1140,12 @@ fn content(s: &Main, n: usize, p: &Palette) -> El {
                 .child(text(extension(name)).font(small(9.0, 700.0)).color(p.highlight.alpha(0.85)));
             let name = text(name.to_owned()).font(line).color(p.fg.alpha(0.7)).grow(1.0).min_w(0.0).truncate();
             body.child(row().w_full().gap(10.0).center_y().child(badge).child(name))
-        }),
+            });
+            match s.thumbs.get(n).and_then(Option::as_ref) {
+                Some(thumb) => body.child(el().size(200.0, 112.0).pixels_fit(thumb.pixels(), SurfaceFit::Fit)),
+                None => body,
+            }
+        }
         Preview::Text(full) => match (&entry.description, url_parts(full), code_language(full)) {
             (Some(description), ..) => body.child(words(whole(), 2)).child(label(description)),
             (None, Some((host, path)), _) => {
@@ -1528,6 +1538,28 @@ fn menu_panel(p: &Palette) -> El {
         .child(item("menu-export-txt", &icons::UPLOAD, "Export All (.txt)").on_press_tx(|s: &mut Main, tx| s.export_all(tx)))
         .child(rule(p.overlay.alpha(0.07)))
         .child(item("menu-snippets", &icons::CODE, "Snippets").on_press_tx(|s: &mut Main, _| s.open_snippets()))
+}
+
+/// Largest picture file read for a card, and how many cards get one per list.
+const FILE_PICTURE_MAX: u64 = 4 * 1024 * 1024;
+const FILE_PICTURES: usize = 12;
+
+/// The bytes of the first picture among a copied set of files, when it is small enough.
+fn file_picture(entry: &Entry, read: &mut usize) -> Option<Vec<u8>> {
+    let Preview::Text(paths) = &entry.preview else { return None };
+    if !entry.files || *read >= FILE_PICTURES {
+        return None;
+    }
+    let path = paths.lines().find(|p| {
+        let ext = extension(base_name(p)).to_ascii_lowercase();
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&ext.as_str())
+    })?;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > FILE_PICTURE_MAX {
+        return None;
+    }
+    *read += 1;
+    std::fs::read(path).ok()
 }
 
 /// The keys that queue and paste from any application.
@@ -1931,6 +1963,33 @@ pub fn window(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+
+    use super::*;
+
+    #[test]
+    fn a_file_card_gets_a_picture_only_from_a_small_image_file() {
+        let dir = std::env::temp_dir().join(format!("ortu-rune-popup-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (small, big, note) = (dir.join("a.PNG"), dir.join("b.jpg"), dir.join("c.txt"));
+        std::fs::write(&small, [1, 2, 3]).unwrap();
+        std::fs::write(&big, vec![0; FILE_PICTURE_MAX as usize + 1]).unwrap();
+        std::fs::write(&note, "x").unwrap();
+        let card = |paths: &[&std::path::Path]| {
+            let lines: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            Entry { files: true, preview: Preview::Text(lines.join("\n")), ..Entry::default() }
+        };
+        let mut read = 0;
+        assert_eq!(file_picture(&card(&[&note, &small]), &mut read), Some(vec![1, 2, 3]));
+        assert_eq!(file_picture(&card(&[&big]), &mut read), None);
+        assert_eq!(file_picture(&card(&[&note]), &mut read), None);
+        assert_eq!(file_picture(&card(&[&dir.join("missing.png")]), &mut read), None);
+        let text = Entry { files: false, preview: Preview::Text(small.display().to_string()), ..Entry::default() };
+        assert_eq!(file_picture(&text, &mut read), None);
+        read = FILE_PICTURES;
+        assert_eq!(file_picture(&card(&[&small]), &mut read), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use std::rc::Rc;
 
     use chrono::Utc;

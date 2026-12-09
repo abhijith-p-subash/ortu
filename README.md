@@ -71,11 +71,13 @@ and the native app use it, so the rules exist once and are tested once.
   secure, delete), manual entries, editing, masking and revealing, "Copy as",
   snippets, backup, restore (merge or replace), export, and `Ctrl+M` / `Cmd+M`
   to maximise.
+- Image thumbnails on file cards, an About line and, on macOS, a notice when
+  the Accessibility permission is missing.
 - Settings and a help page, tray icon with pause and capture, Linux Wayland
   (niri) and macOS support.
 
-**Not ported yet:** the update notice, an About dialog, the macOS Accessibility
-permission notice, and thumbnails for image files.
+**Not ported yet:** the update notice, which waits for native release packages
+(it would otherwise compare against the Tauri releases).
 
 Build and run it with:
 
