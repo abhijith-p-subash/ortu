@@ -40,22 +40,50 @@ It captures **text, images, and files**, auto-organizes clips into groups, masks
 
 This fork is moving away from the original architecture. The upstream app is a
 Tauri shell around a SvelteKit web UI; this branch replaces the front end with a
-**native [Rune](https://github.com/anomalyco/rune) UI** written in Rust, in the same repository. Tauri
-needed several processes and a system web view; the native app is a single
-process.
+**native [Rune](https://github.com/anomalyco/rune) UI** written in Rust, in the same repository.
 
-| Area | Upstream / Tauri app | Native app on this branch |
-| --- | --- | --- |
-| Front end | SvelteKit in a web view | Rune, native Rust UI, no web view |
-| Processes | 4 (app, web view helpers) | 1 |
-| Memory at idle (Linux) | about 473 MB | about 79 MB |
-| Memory at idle (macOS) | about 267 MB | about 66 MB hidden, 81 MB open |
-| Threads at idle (Linux) | 83 | 19 |
-| Business logic | Inside the Tauri backend | Shared crate `crates/ortu-core` |
-| Windows | Main window, popup and settings in the web UI | Quick popup, main window and settings, all native |
+The Tauri build is a 15 MB binary plus a full browser engine: on Linux it loads
+WebKitGTK, JavaScriptCore and GTK (143 shared libraries, about 280 MB of
+libraries on disk) and runs the UI in a web-view process tree. The native app
+links the same `ortu-core` crate and draws with Rune: a 42 MB self-contained
+binary with four shared libraries (libc, libm, libgcc and the loader) and one
+process. For an app that lives in the tray all day, the gain is mostly idle
+cost and startup time:
 
-Figures were measured on one machine with different histories, so read them as
-orders of magnitude, not benchmarks.
+| Metric (Linux, niri/Wayland) | Tauri + SvelteKit | Native Rune | Gain |
+| --- | --- | --- | --- |
+| Processes at idle | 3 at startup, 4 once the popup exists (up to 7 with sandboxed image helpers) | 1 | 3–7× fewer |
+| Threads at idle | 46 at startup, 67 after the popup has been used (68 with it open) | 21 | 2–3× fewer |
+| Memory, tray idle, fresh start (PSS) | 197 MB | 68 MB | 2.9× less |
+| Memory, tray idle after the popup has been used (PSS) | 267 MB | 70 MB | 3.8× less |
+| Memory, popup open (PSS) | 280 MB | 70 MB | 4× less |
+| Memory, main window + popup (PSS) | 305 MB | 74 MB | 4.1× less |
+| Idle CPU, tray | 0.17 s/min (0.28% of one core) | 0.007 s/min (0.01%) | 24× less |
+| Cold start | 0.65 s to the popup, 0.31 s to web view ready | 0.025 s to tray and IPC ready | 12–26× faster |
+| Open the popup when resident | about 0.13 s, building a new web-view window | about 0.6 ms median to hand off, the panel already exists | — |
+| Shared libraries | 143 (WebKitGTK, JavaScriptCore, GTK) | 4 (libc, libm, libgcc, loader) | 35× fewer |
+| Application binary | 15 MB, plus the web-view runtime | 42 MB, toolkit included | — |
+
+Measured on 2026-12-09 on one x86-64 Linux machine (niri/Wayland, 2560×1600).
+Both builds are from this repository and read a fresh copy of the same 12 MB
+SQLite database. The Tauri build keeps the v2.2.4 SvelteKit front end unchanged
+(this branch only moves its backend into `ortu-core`). Memory is PSS summed over
+the process tree (`/proc/*/smaps_rollup`), not RSS, so shared pages are counted
+once; the fresh-start tray-idle figures were re-sampled at 50 s, after transient
+image-loader processes had exited. CPU is from `/proc/*/stat` over 90 s; startup
+is the median of five runs. The Tauri app creates its popup window on demand, while Rune's
+launcher panel is created at startup, so its warm “open” figure is the median
+time the resident process takes to handle the request, not a new window.
+
+On macOS an earlier check of the same branch reported 66 MB hidden and 81 MB
+with the popup open for the native app, against about 267 MB for the Tauri app;
+those figures were not re-measured for the table above.
+
+**Why the move:** one process and no web view removes the browser engine from the
+trusted path (no WebKitGTK, no HTML/JS bridge), cuts idle memory and CPU by
+several times, and makes opening the popup effectively instant. The shared core
+keeps the database, encryption, capture and grouping rules identical in both
+builds, so they are written and tested once.
 
 **What moved into `crates/ortu-core`:** the SQLite/FTS5 database, capture and
 auto-grouping rules, secret masking and AES-256-GCM sealing, secure groups,

@@ -1110,7 +1110,7 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
 }
 
 fn main() {
-    // `--hidden` is what the login entry passes: the popup starts closed anyway.
+    // `--hidden` is what the login entry passes: start in the tray, no window.
     // `--popup` is the installed Tauri app's flag for the popup.
     let arg = std::env::args().skip(1).find(|a| a != "--hidden");
     let arg = arg.map(|a| if a == "--popup" { "--show".to_string() } else { a });
@@ -1161,7 +1161,7 @@ fn main() {
             .global_shortcut("cmd+ctrl+b", |s, _| s.paste_next())
             .global_shortcut("cmd+ctrl+c", |s, _| s.copy_to_stack());
         // niri floats it with a window rule on the app id.
-        let window = WindowOptions { borderless: true, min_size: Some(browse::MIN_SIZE), ..Default::default() };
+        let window = WindowOptions { borderless: true, min_size: Some(browse::MIN_SIZE), visible: !hidden, ..Default::default() };
         // On macOS the panel starts hidden and opens on the active Space,
         // full-screen ones included.
         let options = if cfg!(target_os = "macos") {
