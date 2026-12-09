@@ -121,7 +121,7 @@ impl Main {
         }
         let db = self.db.clone();
         let gone = |id| db.get_items_by_ids(&[id]).is_ok_and(|items| items.is_empty());
-        if self.preview.as_ref().is_some_and(|p| gone(p.id)) {
+        if self.preview.as_ref().is_some_and(|p| p.outdated(&db)) {
             self.close_preview();
         }
         if self.picker.as_ref().is_some_and(|p| gone(p.id)) {
@@ -1324,6 +1324,27 @@ mod tests {
         w.ctrl('s');
         w.click("stack-button");
         assert!(w.shows("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022} (masked)") && !leaked(&w));
+        w.close();
+    }
+
+    #[test]
+    fn an_open_preview_closes_when_its_entry_is_sealed_elsewhere() {
+        let mut w = Windows::open("sealed-preview", |db| {
+            db.insert_item("hunter2".into(), None).unwrap();
+            db.create_group("Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+        });
+        w.ctrl('l');
+        w.popup.state.open_preview();
+        assert!(w.main.state.preview.is_some() && w.popup.state.preview.is_some());
+        let id = w.ids()[0];
+        w.db.add_to_group(id, "Vault".into()).unwrap();
+        w.db.seal_secure_items(&[7; 32]).unwrap();
+        w.main.state.sync(Vec::new(), false);
+        w.popup.state.reread();
+        assert!(w.main.state.preview.is_none() && w.popup.state.preview.is_none());
+        w.settle();
+        assert!(!w.texts().iter().any(|t| t.contains("hunter2")));
         w.close();
     }
 

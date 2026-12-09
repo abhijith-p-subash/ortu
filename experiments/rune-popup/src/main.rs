@@ -130,7 +130,7 @@ impl Popup {
         }
         let db = self.db.clone();
         let gone = |id| db.get_items_by_ids(&[id]).is_ok_and(|items| items.is_empty());
-        if self.preview.as_ref().is_some_and(|p| gone(p.id)) {
+        if self.preview.as_ref().is_some_and(|p| p.outdated(&db)) {
             self.close_preview();
         }
         if self.picker.as_ref().is_some_and(|p| gone(p.id)) {

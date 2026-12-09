@@ -60,6 +60,12 @@ impl Shown {
             offset: Rc::default(),
         }
     }
+
+    /// Whether its entry was deleted, sealed or edited since it was opened, here or elsewhere.
+    pub fn outdated(&self, db: &ClipboardDB) -> bool {
+        db.get_items_by_ids(&[self.id])
+            .is_ok_and(|items| items.into_iter().next().is_none_or(|item| Entry::from(item).preview != self.content))
+    }
 }
 
 /// A window that can show the preview.
