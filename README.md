@@ -15,11 +15,10 @@
 
 **A fast, local-first, privacy-focused clipboard manager.**
 
-Built with [Tauri](https://tauri.app) (Rust) + [SvelteKit](https://kit.svelte.dev) + SQLite.
+Native Rust UI ([Rune](https://github.com/anomalyco/rune)) on a shared core crate + SQLite. The previous Tauri + SvelteKit front end is still in the repository while the native one is finished.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-blue.svg)](#supported-platforms)
-[![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB.svg)](https://tauri.app)
 [![Release](https://img.shields.io/github/v/release/rafaelameijeiras/ortu?sort=semver)](https://github.com/rafaelameijeiras/ortu/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00.svg?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/abhijithpsubash)
 
@@ -160,6 +159,8 @@ See the full breakdown in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Screenshots
 
+> These screenshots show the previous Tauri interface and will be replaced.
+
 **Main window** — full clipboard history with search, type filters (URLs, text, files) and groups.
 
 ![Main window with clipboard history](docs/assets/1.png)
@@ -185,6 +186,10 @@ See the full breakdown in **[docs/FEATURES.md](docs/FEATURES.md)**.
 | Linux    | ✅ | X11/Wayland via WebKitGTK |
 
 ## Install
+
+**Native build (this branch):** follow **[docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md)**, written so you can hand it to a coding agent.
+
+The packages below are still the Tauri build.
 
 Download the latest installer for your OS from the **[Releases page](https://github.com/rafaelameijeiras/ortu/releases/latest)**.
 
