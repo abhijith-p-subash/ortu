@@ -2077,7 +2077,7 @@ impl ClipboardDB {
         let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let backup: BackupData = serde_json::from_str(&json).map_err(|e| e.to_string())?;
         // The key comes first: without it a secure group's entries would be written in clear.
-        let secure = backup.groups.iter().any(|g| g.is_secure && !g.is_system)
+        let secure = backup.groups.iter().any(|g| g.is_secure)
             || (mode != "replace" && !self.secure_groups().map_err(|e| e.to_string())?.is_empty());
         let key = secure.then(key).transpose()?;
         self.restore_from_json(&json, mode).map_err(|e| e.to_string())?;
@@ -2790,6 +2790,22 @@ mod tests {
         let undated = |json: &str| json.split("\"exported_at\"").next().unwrap().to_owned();
         assert_eq!(undated(&written), undated(&expected));
         assert!(!written.contains("hunter2"));
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_secure_flag_on_a_system_group_of_a_backup_still_seals_the_local_group() {
+        let (dir, db) = on_disk("restore-system-flag");
+        let id = db.insert_item("mine".into(), None).unwrap();
+        db.create_group("Pass".into()).unwrap();
+        db.add_to_group(id, "Pass".into()).unwrap();
+        let file = dir.join("backup.json");
+        std::fs::write(&file, r#"{"history": [], "groups": [{"id": 0, "name": "Pass", "is_system": true, "is_secure": true}], "exported_at": "x"}"#).unwrap();
+
+        db.restore_from_file(&file, "merge", || Ok([7; 32])).unwrap();
+
+        assert!(crate::crypto::is_encrypted(&stored(&db, id)));
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }
