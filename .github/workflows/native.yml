@@ -5,6 +5,14 @@ name: "native build"
 # release, which install.sh downloads from; clear `release_tag` to keep them
 # only as workflow artifacts.
 on:
+  # Until this file is on the default branch GitHub offers no manual run, so a
+  # push to the native branch builds and publishes too.
+  push:
+    branches: [experiment/rune-popup]
+    paths:
+      - ".github/workflows/native.yml"
+      - "experiments/rune-popup/**"
+      - "crates/ortu-core/**"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -27,6 +35,8 @@ jobs:
           - os: macos-latest
             asset: ortu-native-macos-aarch64
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event_name == 'push' && 'native' || inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -49,9 +59,9 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
       - name: attach to the release
-        if: inputs.release_tag != ''
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.release_tag }}" --prerelease --title "Native build (rolling)" --notes "Latest native build, replaced on every run. Installed by install.sh." || gh release view "${{ inputs.release_tag }}" >/dev/null
-          gh release upload "${{ inputs.release_tag }}" "${{ matrix.asset }}" --clobber
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --title "Native build (rolling)" --notes "Latest native build, replaced on every run. Installed by install.sh." || gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" "${{ matrix.asset }}" --clobber
