@@ -22,6 +22,7 @@ mod prefs;
 mod preview;
 mod settings;
 mod snippets;
+mod transfer;
 mod tray;
 mod ui;
 
@@ -146,6 +147,16 @@ impl Popup {
             self.deleting = None;
         }
         self.tell_main();
+    }
+
+    /// A restore replaced every entry, and the new ones may take over the old ids: nothing
+    /// that points at an entry may stay.
+    fn replaced(&mut self) {
+        self.stack.clear();
+        self.close_preview();
+        self.close_picker();
+        self.deleting = None;
+        self.reread();
     }
 
     /// Hands an open main window the paste stack and the pause, and has it read again.

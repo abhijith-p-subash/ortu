@@ -2057,6 +2057,36 @@ impl ClipboardDB {
         Ok(())
     }
 
+    /// Writes the JSON backup of every entry, or of those in `groups`.
+    pub fn backup_to_file(
+        &self,
+        path: &std::path::Path,
+        groups: Option<Vec<String>>,
+    ) -> std::result::Result<(), String> {
+        let json = self.get_all_data_json(groups).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())
+    }
+
+    /// Restores a backup file ("merge" or "replace") and encrypts what lands in a secure group.
+    pub fn restore_from_file(
+        &self,
+        path: &std::path::Path,
+        mode: &str,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<(), String> {
+        let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let backup: BackupData = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        // The key comes first: without it a secure group's entries would be written in clear.
+        let secure = backup.groups.iter().any(|g| g.is_secure && !g.is_system)
+            || (mode != "replace" && !self.secure_groups().map_err(|e| e.to_string())?.is_empty());
+        let key = secure.then(key).transpose()?;
+        self.restore_from_json(&json, mode).map_err(|e| e.to_string())?;
+        match key {
+            Some(key) => self.seal_secure_items(&key).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+
     /// Adds an entry typed by hand, encrypting it at once if its group is secure;
     /// without the key nothing is written there.
     pub fn add_manual_item_and_seal(
@@ -2718,6 +2748,50 @@ mod tests {
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!leaked, "clear text left on disk");
+    }
+
+    #[test]
+    fn a_restore_that_cannot_encrypt_changes_nothing() {
+        let (dir, db) = on_disk("restore-keyless");
+        db.insert_item("mine".into(), None).unwrap();
+        let file = dir.join("backup.json");
+        std::fs::write(&file, r#"{"history": [{"id": 0, "content_type": "text", "raw_content": "imported-secret", "category": null, "groups": ["Pass"], "is_permanent": false, "created_at": "2026-12-06 21:43:53", "description": null, "is_manual": false, "is_sensitive": false}], "groups": [{"id": 0, "name": "Pass", "is_system": false, "is_secure": true}], "exported_at": "x"}"#).unwrap();
+        let no_key = || Err("no key".to_string());
+        for mode in ["merge", "replace"] {
+            assert_eq!(db.restore_from_file(&file, mode, no_key), Err("no key".to_string()));
+            assert_eq!(contents(&db), ["mine"]);
+            assert!(db.get_categories().unwrap().is_empty());
+        }
+        // A secure group already here needs the key too, but not once a replace drops it.
+        db.create_group("Vault".into()).unwrap();
+        db.set_group_secure("Vault", true).unwrap();
+        let plain = dir.join("plain.json");
+        std::fs::write(&plain, r#"{"history": [], "groups": [], "exported_at": "x"}"#).unwrap();
+        assert_eq!(db.restore_from_file(&plain, "merge", no_key), Err("no key".to_string()));
+        db.restore_from_file(&plain, "replace", || panic!("no key needed")).unwrap();
+        assert!(contents(&db).is_empty());
+
+        db.restore_from_file(&file, "merge", || Ok([7; 32])).unwrap();
+        let inside = listed(&db, Some("category:Pass"));
+        assert!(crate::crypto::is_encrypted(&stored(&db, inside[0])));
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_file_holds_the_same_json_and_never_a_sealed_text_in_clear() {
+        let (dir, db) = on_disk("backup-file");
+        let id = db.insert_item("hunter2".into(), None).unwrap();
+        db.set_item_sensitive(id, true, || Ok([7; 32])).unwrap();
+        let file = dir.join("backup.json");
+        db.backup_to_file(&file, Some(vec![])).unwrap();
+        let written = std::fs::read_to_string(&file).unwrap();
+        let expected = db.get_all_data_json(Some(vec![])).unwrap();
+        let undated = |json: &str| json.split("\"exported_at\"").next().unwrap().to_owned();
+        assert_eq!(undated(&written), undated(&expected));
+        assert!(!written.contains("hunter2"));
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

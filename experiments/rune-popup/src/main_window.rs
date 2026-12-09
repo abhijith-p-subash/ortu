@@ -8,11 +8,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use ortu_core::db::{ClipboardDB, SidebarCounts};
+use ortu_core::files::validate_path;
 use ortu_core::{crypto, paste, snippets as core_snippets};
 use rune::tok::{self, type_};
 use rune::{
+    FileDialogResult,
     App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Icon, Image, ImageCache, Key, KeyEvent, MacWindowOptions,
     ScrollSpec, SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
@@ -25,6 +27,7 @@ use crate::picker::{self, Picker, Picks};
 use crate::prefs::Appearance;
 use crate::preview::{self, Previews, Shown};
 use crate::snippets::{self, Filling, Snippets, Snips};
+use crate::transfer::{self, Transfer, Transfers};
 use crate::ui::{confirm_view, icon_button, kbd, rule, small};
 use crate::{Popup, icons};
 
@@ -116,6 +119,8 @@ pub struct Main {
     /// The "more" menu of the top bar.
     menu: bool,
     snippets: Option<Snippets>,
+    /// The "Export Data" or "Import Data" dialog.
+    transfer: Option<Transfer>,
 }
 
 impl Main {
@@ -218,12 +223,110 @@ impl Main {
         self.revealed = None;
         self.menu = false;
         self.snippets = None;
+        self.transfer = None;
         self.close_dialog();
+    }
+
+    fn open_transfer(&mut self, transfer: Transfer) {
+        self.menu = false;
+        self.open_dialog();
+        self.transfer = Some(transfer);
+    }
+
+    /// "Backup", with the open group already ticked.
+    fn open_backup(&mut self) {
+        let group = self.filter.clone().filter(|f| self.list.groups.contains(f));
+        self.open_transfer(Transfer::Backup(group.into_iter().collect()));
+    }
+
+    /// Writes to the chosen file and says how it went; true once written.
+    fn write_chosen(
+        &mut self,
+        chosen: FileDialogResult,
+        done: &str,
+        write: impl FnOnce(&ClipboardDB, PathBuf) -> Result<(), String>,
+    ) -> bool {
+        let written = match chosen {
+            Ok(None) => return false,
+            Ok(Some(path)) => validate_path(path).and_then(|path| write(&self.db, path)),
+            Err(e) => Err(e.to_string()),
+        };
+        match written {
+            Ok(()) => {
+                self.notify(done);
+                true
+            }
+            Err(e) => {
+                self.notify(format!("Export failed: {e}"));
+                false
+            }
+        }
+    }
+
+    fn export_all(&mut self, tx: &mut Tx) {
+        self.menu = false;
+        let options = transfer::options("Text", "txt", Some("ortu_full_export.txt".to_owned()));
+        tx.save_file(options, |s: &mut Main, chosen, _| {
+            s.write_chosen(chosen, "Export successful", |db, path| db.export_all_txt(path).map_err(|e| e.to_string()));
+        });
+    }
+
+    fn export_group(&mut self, group: String, tx: &mut Tx) {
+        // As with deletion, leaving a rename field may just have renamed this group.
+        if !self.db.get_categories().is_ok_and(|groups| groups.contains(&group)) {
+            return;
+        }
+        let options = transfer::options("Text", "txt", Some(format!("{group}_export.txt")));
+        tx.save_file(options, |s: &mut Main, chosen, _| {
+            s.write_chosen(chosen, "Exported", |db, path| db.export_group(group, path).map_err(|e| e.to_string()));
+        });
+    }
+
+    /// Writes the backup, unless its dialog was cancelled while the file was being chosen.
+    fn backup(&mut self, chosen: FileDialogResult) {
+        let Some(Transfer::Backup(groups)) = &self.transfer else { return };
+        let groups = groups.clone();
+        if self.write_chosen(chosen, "Export successful", |db, path| db.backup_to_file(&path, Some(groups))) {
+            self.close_transfer();
+        }
+    }
+
+    /// Restores the chosen backup, unless its dialog was cancelled meanwhile.
+    fn restore(&mut self, chosen: FileDialogResult) {
+        let Some(Transfer::Restore { replace }) = self.transfer else { return };
+        let mode = if replace { "replace" } else { "merge" };
+        let dir = &self.data_dir;
+        let restored = match chosen {
+            Ok(None) => return,
+            Ok(Some(path)) => validate_path(path)
+                .and_then(|path| self.db.restore_from_file(&path, mode, || crypto::get_or_create_key(dir))),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = restored {
+            self.notify(format!("Import failed: {e}"));
+            return;
+        }
+        self.close_transfer();
+        // The group being shown may be gone.
+        let groups = self.db.get_categories().unwrap_or_default();
+        if self.filter.as_ref().is_some_and(|f| self.list.groups.contains(f) && !groups.contains(f)) {
+            self.filter = None;
+        }
+        if replace {
+            self.revealed = None;
+            self.expanded.clear();
+            self.popup.update(|popup, _| popup.replaced());
+            self.refresh();
+        } else {
+            self.changed();
+        }
+        self.notify("Import successful");
     }
 
     fn open_dialog(&mut self) {
         self.query.focused = false;
         self.stack_open = false;
+        self.menu = false;
     }
 
     fn add_entry(&mut self) {
@@ -516,6 +619,14 @@ impl Main {
     }
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // Nothing acts behind the backup and restore dialogs.
+        if self.transfer.is_some() {
+            if ev.key != Key::Escape {
+                return false;
+            }
+            self.close_transfer();
+            return true;
+        }
         // A dialog's fields keep every key but this one.
         if self.editor.is_some() || self.copying.is_some() {
             if ev.key != Key::Escape {
@@ -624,6 +735,30 @@ impl Main {
             Action::Copy | Action::Filter(_) | Action::ResetSize | Action::ToggleSize | Action::LeaveGroup | Action::Ignore => {}
         }
         true
+    }
+}
+
+impl Transfers for Main {
+    fn transfer(&mut self) -> &mut Option<Transfer> {
+        &mut self.transfer
+    }
+
+    fn close_transfer(&mut self) {
+        self.transfer = None;
+        self.query.focused = true;
+    }
+
+    fn choose_file(&mut self, tx: &mut Tx) {
+        match self.transfer {
+            Some(Transfer::Backup(_)) => {
+                let name = format!("ortu_backup_{}.json", Utc::now().format("%Y-%m-%d"));
+                tx.save_file(transfer::options("JSON", "json", Some(name)), |s: &mut Main, chosen, _| s.backup(chosen));
+            }
+            Some(Transfer::Restore { .. }) => {
+                tx.open_file(transfer::options("JSON", "json", None), |s: &mut Main, chosen, _| s.restore(chosen));
+            }
+            None => {}
+        }
     }
 }
 
@@ -1245,6 +1380,7 @@ fn sidebar(s: &Main, p: &Palette) -> El {
         };
         let faint = p.fg.alpha(0.4);
         let (locked, renamed, deleted, shown) = (group.clone(), group.clone(), group.clone(), group.clone());
+        let exported = group.clone();
         let actions = row()
             .gap(1.0)
             .group_opacity(0.0, 1.0)
@@ -1255,6 +1391,10 @@ fn sidebar(s: &Main, p: &Palette) -> El {
             .child(
                 group_button(format!("rename-group-{group}"), &icons::EDIT, "Rename", faint)
                     .on_press_tx(move |s: &mut Main, _| s.start_rename(&renamed)),
+            )
+            .child(
+                group_button(format!("export-group-{group}"), &icons::DOWNLOAD, "Export", faint)
+                    .on_press_tx(move |s: &mut Main, tx| s.export_group(exported.clone(), tx)),
             )
             .child(
                 group_button(format!("delete-group-{group}"), &icons::DELETE, "Delete", faint)
@@ -1357,6 +1497,20 @@ fn header(s: &Main, p: &Palette) -> El {
 
 /// The "more" menu of the top bar.
 fn menu_panel(p: &Palette) -> El {
+    let item = |key: &'static str, drawing: &'static Icon, label: &'static str| {
+        row()
+            .key(key)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .gap(8.0)
+            .radius(6.0)
+            .center_y()
+            .hover(p.overlay.alpha(0.07))
+            .label(label)
+            .child(icon(drawing, 12.0).color(p.fg.alpha(0.6)))
+            .child(text(label).font(small(12.0, 500.0)).color(p.fg.alpha(0.75)))
+    };
     col()
         .key("menu")
         .pin(Some(HEADER), Some(12.0), None, None)
@@ -1366,21 +1520,14 @@ fn menu_panel(p: &Palette) -> El {
         .fill(p.surface)
         .border(1.0, p.overlay.alpha(0.14))
         .on_press_tx(|_: &mut Main, _| {})
+        .child(item("menu-backup", &icons::BACKUP, "Backup").on_press_tx(|s: &mut Main, _| s.open_backup()))
         .child(
-            row()
-                .key("menu-snippets")
-                .w_full()
-                .h(28.0)
-                .px(10.0)
-                .gap(8.0)
-                .radius(6.0)
-                .center_y()
-                .hover(p.overlay.alpha(0.07))
-                .label("Snippets")
-                .child(icon(&icons::CODE, 12.0).color(p.fg.alpha(0.6)))
-                .child(text("Snippets").font(small(12.0, 500.0)).color(p.fg.alpha(0.75)))
-                .on_press_tx(|s: &mut Main, _| s.open_snippets()),
+            item("menu-restore", &icons::DOWNLOAD, "Restore")
+                .on_press_tx(|s: &mut Main, _| s.open_transfer(Transfer::Restore { replace: false })),
         )
+        .child(item("menu-export-txt", &icons::UPLOAD, "Export All (.txt)").on_press_tx(|s: &mut Main, tx| s.export_all(tx)))
+        .child(rule(p.overlay.alpha(0.07)))
+        .child(item("menu-snippets", &icons::CODE, "Snippets").on_press_tx(|s: &mut Main, _| s.open_snippets()))
 }
 
 /// The keys that queue and paste from any application.
@@ -1587,10 +1734,15 @@ fn groups_view(s: &Main, typed: &TextEdit, p: &Palette) -> El {
         };
         let faint = p.fg.alpha(0.4);
         let (renamed, deleted) = (group.clone(), group.clone());
+        let exported = group.clone();
         line = line
             .child(
                 icon_button(format!("managed-rename-{group}"), &icons::EDIT, "Rename", faint, Color::TRANSPARENT)
                     .on_press_tx(move |s: &mut Main, _| s.start_rename(&renamed)),
+            )
+            .child(
+                icon_button(format!("managed-export-{group}"), &icons::DOWNLOAD, "Export", faint, Color::TRANSPARENT)
+                    .on_press_tx(move |s: &mut Main, tx| s.export_group(exported.clone(), tx)),
             )
             .child(
                 icon_button(format!("managed-delete-{group}"), &icons::DELETE, "Delete", faint, Color::TRANSPARENT)
@@ -1670,6 +1822,9 @@ fn view(s: &Main, cx: &mut Cx<Main>) -> El {
             root = root.child(snippets::fill_view::<Main>(filling, s.palette()));
         }
     }
+    if let Some(open) = &s.transfer {
+        root = root.child(transfer::view::<Main>(open, &s.list.groups, s.palette()));
+    }
     if let Some(notice) = &s.notice {
         let toast = row()
             .px(14.0)
@@ -1736,6 +1891,7 @@ fn app(
                 revealed: None,
                 menu: false,
                 snippets: None,
+                transfer: None,
             };
             main.sync(stack, paused);
             main
@@ -1908,6 +2064,270 @@ mod tests {
         let id = w.id("hunter2");
         w.click(&format!("mask-{id}"));
         (w, id)
+    }
+
+    impl Windows {
+        /// Answers the file dialog the window is waiting on, as if `path` had been chosen.
+        fn choose(&mut self, path: Option<PathBuf>) {
+            self.main.resolve_file_dialog(path).unwrap();
+            self.settle();
+        }
+
+        fn asked(&self) -> Option<(rune::FileDialogKind, Option<String>, Vec<(String, Vec<String>)>)> {
+            self.main.file_dialog().map(|(kind, o)| (kind, o.file_name.clone(), o.filters.clone()))
+        }
+
+        fn menu(&mut self, item: &str) {
+            self.click("more");
+            self.click(item);
+        }
+    }
+
+    fn filter_of(name: &str, extension: &str) -> Vec<(String, Vec<String>)> {
+        vec![(name.to_owned(), vec![extension.to_owned()])]
+    }
+
+    fn contents(w: &Windows) -> Vec<String> {
+        let mut all: Vec<String> = history(w).into_iter().map(|i| i.raw_content).collect();
+        all.sort();
+        all
+    }
+
+    /// A backup of one entry, `new`, in a group `Moved`, written as the app writes it.
+    fn backup_file(w: &Windows, secure: bool) -> PathBuf {
+        let path = w.dir.join("incoming.json");
+        let json = format!(
+            r#"{{"history": [{{"id": 0, "content_type": "text", "raw_content": "new", "category": null, "groups": ["Moved"], "is_permanent": false, "created_at": "2026-12-06 21:43:53", "description": null, "is_manual": false, "is_sensitive": false}}], "groups": [{{"id": 0, "name": "Moved", "is_system": false, "is_secure": {secure}}}], "exported_at": "x"}}"#
+        );
+        std::fs::write(&path, json).unwrap();
+        path
+    }
+
+    fn two_groups(name: &str) -> Windows {
+        Windows::open(name, |db| {
+            for (text, group) in [("at work", "Work"), ("at home", "Home")] {
+                let id = db.insert_item(text.into(), None).unwrap();
+                db.create_group(group.into()).unwrap();
+                db.add_to_group(id, group.into()).unwrap();
+            }
+        })
+    }
+
+    #[test]
+    fn the_more_menu_offers_backup_restore_and_the_text_export_above_snippets() {
+        let mut w = Windows::open("transfer-menu", |_| {});
+        w.click("more");
+        let texts = w.texts();
+        let at = |label: &str| texts.iter().position(|t| t == label).unwrap_or_else(|| panic!("no {label}"));
+        assert!(at("Backup") < at("Restore") && at("Restore") < at("Export All (.txt)") && at("Export All (.txt)") < at("Snippets"));
+        w.close();
+    }
+
+    #[test]
+    fn backup_writes_all_data_to_a_dated_json_file() {
+        let mut w = two_groups("backup-all");
+        w.menu("menu-backup");
+        assert!(w.shows("Export Data") && w.shows("All Data") && w.asked().is_none());
+        w.click("transfer-go");
+        let day = Utc::now().format("%Y-%m-%d");
+        assert_eq!(
+            w.asked(),
+            Some((rune::FileDialogKind::Save, Some(format!("ortu_backup_{day}.json")), filter_of("JSON", "json")))
+        );
+        let path = w.dir.join("out.json");
+        w.choose(Some(path.clone()));
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(written.contains("at work") && written.contains("at home"));
+        assert!(w.shows("Export successful") && !w.shows("Export Data"));
+        w.close();
+    }
+
+    #[test]
+    fn backup_starts_on_the_open_group_and_writes_the_ticked_ones() {
+        let mut w = two_groups("backup-groups");
+        w.click("group-Work");
+        w.menu("menu-backup");
+        w.click("transfer-go");
+        let path = w.dir.join("work.json");
+        w.choose(Some(path.clone()));
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(written.contains("at work") && !written.contains("at home"));
+
+        w.menu("menu-backup");
+        w.click("export-check-Home");
+        w.click("export-check-Work");
+        w.click("transfer-go");
+        let path = w.dir.join("home.json");
+        w.choose(Some(path.clone()));
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(!written.contains("at work") && written.contains("at home"));
+
+        w.menu("menu-backup");
+        w.click("export-check-all");
+        w.click("transfer-go");
+        let path = w.dir.join("all.json");
+        w.choose(Some(path.clone()));
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(written.contains("at work") && written.contains("at home"));
+        w.close();
+    }
+
+    #[test]
+    fn a_cancelled_or_failed_backup_keeps_the_dialog() {
+        let mut w = two_groups("backup-fails");
+        w.menu("menu-backup");
+        w.click("transfer-go");
+        w.choose(None);
+        assert!(w.shows("Export Data") && !w.shows("Export successful"));
+        w.click("transfer-go");
+        w.choose(Some("/etc/ortu.json".into()));
+        assert!(shows_text(&w, "Export failed: Access to system directories is restricted"));
+        assert!(w.shows("Export Data"));
+        w.plain(Key::Escape);
+        assert!(!w.shows("Export Data"));
+        w.close();
+    }
+
+    #[test]
+    fn restore_merges_by_default() {
+        let mut w = two_groups("restore-merge");
+        let file = backup_file(&w, false);
+        w.menu("menu-restore");
+        for label in ["Import Data", "Merge", "Combine with existing data", "Replace", "Overwrite all existing data"] {
+            assert!(w.shows(label), "{label}");
+        }
+        w.click("transfer-go");
+        assert_eq!(w.asked(), Some((rune::FileDialogKind::Open, None, filter_of("JSON", "json"))));
+        w.choose(Some(file));
+        assert_eq!(contents(&w), ["at home", "at work", "new"]);
+        assert!(w.shows("Import successful") && !w.shows("Import Data"));
+        assert!(w.shows("new") && w.shows("Moved"));
+        w.close();
+    }
+
+    #[test]
+    fn restore_replaces_only_when_replace_is_chosen() {
+        let mut w = two_groups("restore-replace");
+        let file = backup_file(&w, false);
+        w.menu("menu-restore");
+        w.click("mode-replace");
+        w.click("transfer-go");
+        w.choose(Some(file));
+        assert_eq!(contents(&w), ["new"]);
+        assert_eq!(w.db.get_categories().unwrap(), ["Moved"]);
+        // The next restore starts on Merge again.
+        w.menu("menu-restore");
+        w.click("transfer-go");
+        let plain = w.dir.join("empty.json");
+        std::fs::write(&plain, r#"{"history": [], "groups": [], "exported_at": "x"}"#).unwrap();
+        w.choose(Some(plain));
+        assert_eq!(contents(&w), ["new"]);
+        w.close();
+    }
+
+    #[test]
+    fn an_invalid_backup_changes_nothing() {
+        let mut w = two_groups("restore-invalid");
+        let file = w.dir.join("broken.json");
+        std::fs::write(&file, r#"{"history": [{"#).unwrap();
+        w.menu("menu-restore");
+        w.click("mode-replace");
+        w.click("transfer-go");
+        w.choose(Some(file));
+        assert_eq!(contents(&w), ["at home", "at work"]);
+        assert!(shows_text(&w, "Import failed: ") && w.shows("Import Data"));
+        w.close();
+    }
+
+    #[test]
+    fn a_file_chosen_after_cancelling_is_not_restored() {
+        let mut w = two_groups("restore-cancelled");
+        let file = backup_file(&w, false);
+        w.menu("menu-restore");
+        w.click("mode-replace");
+        w.click("transfer-go");
+        w.click("transfer-cancel");
+        w.choose(Some(file));
+        assert_eq!(contents(&w), ["at home", "at work"]);
+        w.close();
+    }
+
+    #[test]
+    fn restored_secrets_are_sealed_and_never_exported_in_clear() {
+        let mut w = Windows::open("restore-secure", |_| {});
+        let file = backup_file(&w, true);
+        w.menu("menu-restore");
+        w.click("transfer-go");
+        w.choose(Some(file.clone()));
+        let sealed: i64 = w.db.get_history(Some("category:Moved".into())).unwrap()[0].id;
+        assert!(raw(&w, sealed).starts_with("enc:v1:"));
+        assert!(w.db.get_history(None).unwrap().is_empty());
+        w.menu("menu-export-txt");
+        assert_eq!(
+            w.asked(),
+            Some((rune::FileDialogKind::Save, Some("ortu_full_export.txt".into()), filter_of("Text", "txt")))
+        );
+        let path = w.dir.join("all.txt");
+        w.choose(Some(path.clone()));
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(written.contains("ORTU CLIPBOARD EXPORT") && written.contains("enc:v1:"));
+        assert!(!written.contains("  new\n"));
+        assert!(w.shows("Export successful"));
+        w.close();
+    }
+
+    #[test]
+    fn a_group_is_exported_from_the_sidebar_and_from_the_groups_dialog() {
+        let mut w = two_groups("export-group");
+        for (button, file) in [("export-group-Work", "side.txt"), ("managed-export-Work", "managed.txt")] {
+            if button.starts_with("managed") {
+                w.click("manage-groups");
+            }
+            w.click(button);
+            assert_eq!(
+                w.asked(),
+                Some((rune::FileDialogKind::Save, Some("Work_export.txt".into()), filter_of("Text", "txt")))
+            );
+            let path = w.dir.join(file);
+            w.choose(Some(path.clone()));
+            let written = std::fs::read_to_string(path).unwrap();
+            assert!(written.contains("ORTU GROUP EXPORT  \u{2014}  Work"));
+            assert!(written.contains("at work") && !written.contains("at home"));
+            assert!(w.shows("Exported"));
+        }
+        w.close();
+    }
+
+    #[test]
+    fn the_export_button_of_a_group_just_renamed_is_ignored() {
+        let mut w = two_groups("export-renamed");
+        w.click("manage-groups");
+        w.click("managed-rename-Work");
+        w.typed("shop");
+        w.click("managed-export-Work");
+        assert!(w.asked().is_none());
+        w.close();
+    }
+
+    #[test]
+    fn a_replace_forgets_what_pointed_at_the_previous_entries() {
+        let mut w = two_groups("replace-forgets");
+        let old = w.id("at work");
+        let file = backup_file(&w, false);
+        w.click("group-Work");
+        w.popup.state.push_stack(old);
+        w.popup.state.deleting = Some((old, "Delete?"));
+        w.settle();
+        w.menu("menu-restore");
+        w.click("mode-replace");
+        w.click("transfer-go");
+        w.choose(Some(file));
+        // The new entries take the old ids over, so neither may survive.
+        assert!(w.popup.state.stack.is_empty() && w.popup.state.deleting.is_none());
+        assert!(w.main.state.stack.is_empty());
+        assert_eq!(w.main.state.filter, None);
+        assert!(w.shows("new"));
+        w.close();
     }
 
     #[test]

@@ -98,3 +98,36 @@ pub fn write_clipboard_file_paths(paths: &[String]) -> bool {
 pub fn write_clipboard_file_paths(_paths: &[String]) -> bool {
     false
 }
+
+/// Refuses a relative path, or one inside a system directory, for an export, backup or restore.
+pub fn validate_path(path: impl Into<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    let path = path.into();
+    if !path.is_absolute() {
+        return Err("Path must be absolute".to_string());
+    }
+
+    // Basic protection against sensitive system paths
+    let p_str = path.to_string_lossy();
+    let dangerous_prefixes = [
+        "/etc",
+        "/var",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/usr/bin",
+        "/usr/sbin",
+        "C:\\Windows",
+        "C:\\Program Files",
+        "C:\\Users\\Public",
+    ];
+
+    for prefix in dangerous_prefixes {
+        if p_str.starts_with(prefix) {
+            return Err(
+                "Access to system directories is restricted for security reasons".to_string(),
+            );
+        }
+    }
+
+    Ok(path)
+}
