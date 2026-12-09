@@ -76,7 +76,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             (All, "{{clipboard}}", "The first entry of the history (pinned ones come first); empty if that one is masked"),
             (All, "Esc in snippets", "Leave the inputs, then the editor, then close; Enter in an input copies"),
             (Mac, "Open it", "\"Open Ortu\" in the menu bar icon"),
-            (Linux, "Open it", "\"Open Ortu\" in the tray menu, or run ortu-rune-popup --main"),
+            (Linux, "Open it", "\"Open Ortu\" in the tray menu, or run ortu --main"),
         ],
     ),
     (
@@ -135,7 +135,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             (Mac, "Cmd+Ctrl+B", "Paste next from the stack"),
             (Mac, "Cmd+Ctrl+C", "Copy the selection to the stack"),
             (Mac, "Accessibility", "Pasting needs it: System Settings, Privacy & Security"),
-            (Linux, "Compositor keys", "Bind keys in your compositor to run ortu-rune-popup with one of these"),
+            (Linux, "Compositor keys", "Bind keys in your compositor to run ortu with one of these"),
             (Linux, "--show", "Open the popup"),
             (Linux, "--paste-next", "Paste next from the stack"),
             (Linux, "--copy-stack", "Copy the selection to the stack"),

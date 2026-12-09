@@ -4,6 +4,10 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "ortu"
+path = "src/main.rs"
+
 # Experiment only: kept out of the Ortu build.
 [workspace]
 

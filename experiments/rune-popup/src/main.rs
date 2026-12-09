@@ -1,13 +1,13 @@
 //! Experimental Rune version of Ortu's quick popup, over `ortu-core`. Linux and macOS.
 //!
-//! `ortu-rune-popup [data-dir]` starts resident, records the clipboard and shows the popup.
+//! `ortu [data-dir]` starts resident, records the clipboard and shows the popup.
 //! The rest ask the running instance, and fail when there is none:
-//! `ortu-rune-popup --show` shows the popup again (on macOS also Cmd+Ctrl+V);
-//! `ortu-rune-popup --paste-next` pastes the next entry of the paste stack (Cmd+Ctrl+B);
-//! `ortu-rune-popup --copy-stack` copies the focused application's selection into the stack
+//! `ortu --show` shows the popup again (on macOS also Cmd+Ctrl+V);
+//! `ortu --paste-next` pastes the next entry of the paste stack (Cmd+Ctrl+B);
+//! `ortu --copy-stack` copies the focused application's selection into the stack
 //! (Cmd+Ctrl+C);
-//! `ortu-rune-popup --settings` opens the settings window, which also has the help;
-//! `ortu-rune-popup --main` opens the main window (also "Open Ortu" in the tray).
+//! `ortu --settings` opens the settings window, which also has the help;
+//! `ortu --main` opens the main window (also "Open Ortu" in the tray).
 
 mod browse;
 mod capture;
@@ -973,9 +973,9 @@ impl Picks for Popup {
 fn default_data_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/ortu-rune-proto")
+        home.join("Library/Application Support/com.ortu.clipboard")
     } else {
-        home.join(".local/share/ortu-rune-proto")
+        home.join(".local/share/com.ortu.clipboard")
     }
 }
 
@@ -1110,7 +1110,10 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
 }
 
 fn main() {
-    let arg = std::env::args().nth(1);
+    // `--hidden` is what the login entry passes: the popup starts closed anyway.
+    // `--popup` is the installed Tauri app's flag for the popup.
+    let arg = std::env::args().skip(1).find(|a| a != "--hidden");
+    let arg = arg.map(|a| if a == "--popup" { "--show".to_string() } else { a });
     if let Some(request) = arg.as_deref().and_then(Request::from_flag) {
         if let Err(e) = ask(request) {
             eprintln!("no running instance: {e}");
@@ -1119,12 +1122,13 @@ fn main() {
         return;
     }
     // A second instance would record every copy twice and take over the socket.
-    if ask(Request::Show).is_ok() {
+    let hidden = std::env::args().any(|a| a == "--hidden");
+    if !hidden && ask(Request::Show).is_ok() {
         eprintln!("already running: asked it to show the popup");
         return;
     }
     let data_dir = arg.map(PathBuf::from).unwrap_or_else(default_data_dir);
-    // Its own data, seeded by make-db.sh: never the live Ortu database.
+    // The Ortu database, unless a data directory is given (the prototype's).
     let db = match open_database(&data_dir) {
         Ok(db) => db,
         Err(e) => {

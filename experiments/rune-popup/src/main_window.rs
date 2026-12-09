@@ -1513,7 +1513,7 @@ fn menu_panel(p: &Palette) -> El {
     };
     col()
         .key("menu")
-        .pin(Some(HEADER), Some(12.0), None, None)
+        .pin(None, Some(HEADER), Some(12.0), None)
         .w(176.0)
         .padding(6.0)
         .radius(12.0)
@@ -1551,7 +1551,7 @@ fn stack_panel(s: &Main, p: &Palette) -> El {
     }
     let mut panel = col()
         .key("stack-panel")
-        .pin(Some(HEADER), Some(12.0), None, None)
+        .pin(None, Some(HEADER), Some(12.0), None)
         .w(288.0)
         .padding(12.0)
         .gap(8.0)
