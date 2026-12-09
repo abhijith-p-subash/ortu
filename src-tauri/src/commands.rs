@@ -253,42 +253,7 @@ fn gen_uuid_v4() -> String {
 
 #[tauri::command]
 pub fn transform_content(content: String, transform: String) -> Result<String, String> {
-    let value = match transform.as_str() {
-        "trim" => content.trim().to_string(),
-        "uppercase" => content.to_uppercase(),
-        "lowercase" => content.to_lowercase(),
-        "slugify" => content
-            .trim()
-            .to_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-            .split('-')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-"),
-        "json_pretty" => serde_json::to_string_pretty(
-            &serde_json::from_str::<serde_json::Value>(&content).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
-        "json_minify" => serde_json::to_string(
-            &serde_json::from_str::<serde_json::Value>(&content).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
-        "base64_encode" => base64::engine::general_purpose::STANDARD.encode(content),
-        "base64_decode" => String::from_utf8(
-            base64::engine::general_purpose::STANDARD
-                .decode(content)
-                .map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
-        "url_encode" => urlencoding::encode(&content).to_string(),
-        "url_decode" => urlencoding::decode(&content)
-            .map_err(|e| e.to_string())?
-            .to_string(),
-        _ => return Err("Unknown transform".to_string()),
-    };
-    Ok(value)
+    paste::transform(&content, &transform)
 }
 
 #[tauri::command]
@@ -474,24 +439,13 @@ fn send_paste(app: &AppHandle) -> Result<(), String> {
     paste::send_paste_shortcut(&app.state::<ClipboardDB>())
 }
 
-/// Returns the plaintext for stored content, decrypting it if it's a sensitive
-/// (encrypted) item.
-fn resolve_plaintext(app: &AppHandle, raw: &str) -> Result<String, String> {
-    paste::plaintext(raw, || crate::crypto::get_or_create_key(app))
-}
-
 /// Copies a text item to the clipboard after applying a transform
 /// (uppercase, json_pretty, base64_encode, …). Powers "Copy as / paste as".
 #[tauri::command]
 pub fn copy_as(app: AppHandle, id: i64, transform: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    let (content_type, raw) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-    if content_type != "text" {
-        return Err("Transforms apply to text items only".to_string());
-    }
-    let secret = crate::crypto::is_encrypted(&raw);
-    let plain = resolve_plaintext(&app, &raw)?;
-    let out = transform_content(plain, transform)?;
+    let key = || crate::crypto::get_or_create_key(&app);
+    let (out, secret) = paste::transformed_item(&db, id, &transform, key)?;
     put_text_on_clipboard(out, secret)
 }
 
@@ -500,40 +454,14 @@ pub fn copy_as(app: AppHandle, id: i64, transform: String) -> Result<(), String>
 #[tauri::command]
 pub fn set_item_sensitive(app: AppHandle, id: i64, sensitive: bool) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    let (_content_type, raw_content) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-    let key = crate::crypto::get_or_create_key(&app)?;
-
-    if sensitive {
-        if crate::crypto::is_encrypted(&raw_content) {
-            return Ok(()); // already encrypted
-        }
-        let enc = crate::crypto::encrypt(&key, &raw_content)?;
-        db.set_raw_and_sensitive(id, &enc, true).map_err(|e| e.to_string())?;
-    } else {
-        if db.in_secure_group(id).map_err(|e| e.to_string())? {
-            return Err("This entry is in a secure group; remove it from the group first".to_string());
-        }
-        let plain = if crate::crypto::is_encrypted(&raw_content) {
-            crate::crypto::decrypt(&key, &raw_content)?
-        } else {
-            raw_content
-        };
-        db.set_raw_and_sensitive(id, &plain, false).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    db.set_item_sensitive(id, sensitive, || crate::crypto::get_or_create_key(&app))
 }
 
 /// Returns the decrypted plaintext of a sensitive item, for an explicit reveal.
 #[tauri::command]
 pub fn reveal_item(app: AppHandle, id: i64) -> Result<String, String> {
     let db = app.state::<ClipboardDB>();
-    let (_content_type, raw_content) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-    if crate::crypto::is_encrypted(&raw_content) {
-        let key = crate::crypto::get_or_create_key(&app)?;
-        crate::crypto::decrypt(&key, &raw_content)
-    } else {
-        Ok(raw_content)
-    }
+    db.reveal_item(id, || crate::crypto::get_or_create_key(&app))
 }
 
 // ── Global shortcut configuration ───────────────────────────────────────────
@@ -880,11 +808,7 @@ pub fn add_manual_item(
     group_name: Option<String>,
 ) -> Result<i64, String> {
     let db = app.state::<ClipboardDB>();
-    let id = db
-        .add_manual_item(content, description, group_name)
-        .map_err(|e| e.to_string())?;
-    seal_secure_groups(&app)?;
-    Ok(id)
+    db.add_manual_item_and_seal(content, description, group_name, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]
@@ -894,13 +818,8 @@ pub fn update_item(
     content: String,
     description: Option<String>,
 ) -> Result<(), String> {
-    if content.trim().is_empty() {
-        return Err("Content cannot be empty".to_string());
-    }
     let db = app.state::<ClipboardDB>();
-    db.update_item(id, content, description)
-        .map_err(|e| e.to_string())?;
-    seal_secure_groups(&app)
+    db.edit_item(id, content, description, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]

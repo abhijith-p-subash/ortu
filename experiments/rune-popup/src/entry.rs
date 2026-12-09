@@ -25,6 +25,8 @@ pub struct Entry {
     pub files: bool,
     /// Typed in by the user instead of copied.
     pub manual: bool,
+    /// Neither an image nor files: it can be masked, transformed and rewritten.
+    pub text: bool,
 }
 
 /// The hour for today's entries, the date as well for older ones. `created_at` is UTC.
@@ -99,6 +101,7 @@ impl From<ClipboardItem> for Entry {
             created_at: item.created_at,
             files: item.content_type == "files",
             manual: item.is_manual,
+            text: item.content_type != "image" && item.content_type != "files",
         }
     }
 }

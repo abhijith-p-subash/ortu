@@ -62,7 +62,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"
 enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
 # Only System::boot_time() is used — disable default components (disk/net/process).
 base64 = "0.22"
-urlencoding = "2.1"
 # Decodes stored images to put them back on the clipboard.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 getrandom = "0.2"

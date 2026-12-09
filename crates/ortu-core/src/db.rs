@@ -1335,6 +1335,75 @@ impl ClipboardDB {
         Ok(())
     }
 
+    /// Marks an entry sensitive, encrypting its content, or clears the mark and
+    /// restores the text.
+    pub fn set_item_sensitive(
+        &self,
+        id: i64,
+        sensitive: bool,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<(), String> {
+        let (_content_type, raw_content) = self.get_item_payload(id).map_err(|e| e.to_string())?;
+        let key = key()?;
+
+        if sensitive {
+            if crate::crypto::is_encrypted(&raw_content) {
+                return Ok(()); // already encrypted
+            }
+            let enc = crate::crypto::encrypt(&key, &raw_content)?;
+            self.set_raw_and_sensitive(id, &enc, true).map_err(|e| e.to_string())
+        } else {
+            if self.in_secure_group(id).map_err(|e| e.to_string())? {
+                return Err("This entry is in a secure group; remove it from the group first".to_string());
+            }
+            let plain = if crate::crypto::is_encrypted(&raw_content) {
+                crate::crypto::decrypt(&key, &raw_content)?
+            } else {
+                raw_content
+            };
+            self.set_raw_and_sensitive(id, &plain, false).map_err(|e| e.to_string())
+        }
+    }
+
+    /// The plaintext of an entry, for an explicit reveal.
+    pub fn reveal_item(
+        &self,
+        id: i64,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<String, String> {
+        let (_content_type, raw_content) = self.get_item_payload(id).map_err(|e| e.to_string())?;
+        crate::paste::plaintext(&raw_content, key)
+    }
+
+    /// Replaces an entry's content and label. A sensitive entry is refused, so
+    /// clear text never lands on one; whatever is in a secure group is only
+    /// written when it can be encrypted.
+    pub fn edit_item(
+        &self,
+        id: i64,
+        content: String,
+        description: Option<String>,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<(), String> {
+        if content.trim().is_empty() {
+            return Err("Content cannot be empty".to_string());
+        }
+        let items = self.get_items_by_ids(&[id]).map_err(|e| e.to_string())?;
+        let item = items.first().ok_or_else(|| "This entry no longer exists".to_string())?;
+        if item.is_sensitive {
+            return Err("Unmask this item before editing".to_string());
+        }
+        let update = || self.update_item(id, content, description).map_err(|e| e.to_string());
+        if self.in_secure_group(id).map_err(|e| e.to_string())? {
+            let key = key()?;
+            update()?;
+            self.seal_secure_items(&key).map_err(|e| e.to_string())
+        } else {
+            update()?;
+            self.seal_secure_groups(key)
+        }
+    }
+
     /// Fetches items by id (for the paste stack), masking sensitive content and
     /// returning them in the same order as `ids`.
     pub fn get_items_by_ids(&self, ids: &[i64]) -> Result<Vec<ClipboardItem>> {
@@ -1988,6 +2057,30 @@ impl ClipboardDB {
         Ok(())
     }
 
+    /// Adds an entry typed by hand, encrypting it at once if its group is secure;
+    /// without the key nothing is written there.
+    pub fn add_manual_item_and_seal(
+        &self,
+        content: String,
+        description: Option<String>,
+        group_name: Option<String>,
+        key: impl FnOnce() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<i64, String> {
+        let secure = self.secure_groups().map_err(|e| e.to_string())?;
+        let into_secure = group_name.as_deref().is_some_and(|g| secure.iter().any(|s| s == g.trim()));
+        let add = || self.add_manual_item(content, description, group_name).map_err(|e| e.to_string());
+        if into_secure {
+            let key = key()?;
+            let id = add()?;
+            self.seal_secure_items(&key).map_err(|e| e.to_string())?;
+            Ok(id)
+        } else {
+            let id = add()?;
+            self.seal_secure_groups(key)?;
+            Ok(id)
+        }
+    }
+
     pub fn add_manual_item(
         &self,
         content: String,
@@ -2067,6 +2160,39 @@ mod tests {
         assert!(crate::crypto::is_encrypted(&db.get_item_payload(secret).unwrap().1));
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_to_a_secure_group_without_its_key() {
+        let db = memory_db();
+        db.create_group("Vault".into()).unwrap();
+        db.set_group_secure("Vault", true).unwrap();
+        let no_key = || Err("no key".to_string());
+        let added = db.add_manual_item_and_seal("secret".into(), None, Some(" Vault ".into()), no_key);
+        assert_eq!(added, Err("no key".to_string()));
+        assert!(db.get_history(None).unwrap().is_empty());
+
+        let id = db.insert_item("old".into(), None).unwrap();
+        db.add_to_group(id, "Vault".into()).unwrap();
+        assert_eq!(db.edit_item(id, "new".into(), None, no_key), Err("no key".to_string()));
+        assert_eq!(db.get_item_payload(id).unwrap().1, "old");
+        db.edit_item(id, "new".into(), None, || Ok([7; 32])).unwrap();
+        let stored = db.get_item_payload(id).unwrap().1;
+        assert_eq!(crate::crypto::decrypt(&[7; 32], &stored), Ok("new".to_string()));
+    }
+
+    #[test]
+    fn a_sensitive_or_missing_entry_is_not_edited() {
+        let db = memory_db();
+        let id = db.insert_item("secret".into(), None).unwrap();
+        let key = || Ok([7; 32]);
+        db.set_item_sensitive(id, true, key).unwrap();
+        let sealed = db.get_item_payload(id).unwrap().1;
+        assert_eq!(db.edit_item(id, "clear".into(), None, key), Err("Unmask this item before editing".to_string()));
+        assert_eq!(db.get_item_payload(id).unwrap().1, sealed);
+        assert_eq!(db.reveal_item(id, key), Ok("secret".to_string()));
+        assert_eq!(db.edit_item(id, "  ".into(), None, key), Err("Content cannot be empty".to_string()));
+        assert!(db.edit_item(id + 1, "x".into(), None, key).is_err());
     }
 
     #[test]

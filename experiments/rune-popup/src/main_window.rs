@@ -18,6 +18,7 @@ use rune::{
 };
 
 use crate::browse::{self, Action, Choice, Context, Listing, Mode};
+use crate::editor::{self, Editor, Edits, Stored};
 use crate::entry::{Entry, Preview};
 use crate::palette::{Palette, palette};
 use crate::picker::{self, Picker, Picks};
@@ -103,6 +104,14 @@ pub struct Main {
     accent: Cell<Option<[u8; 3]>>,
     /// Puts an entry on the clipboard. Tests replace it, to leave the real one alone.
     copier: Box<dyn Fn(i64) -> Result<(), String>>,
+    /// Puts transformed text on the clipboard, flagged when secret. Tests replace it too.
+    writer: Box<dyn Fn(String, bool) -> Result<(), String>>,
+    /// The "Add Item" or "Edit Item" dialog.
+    editor: Option<Editor>,
+    /// The entry whose "Copy as" dialog is open.
+    copying: Option<Stored>,
+    /// The one secret shown in clear, on the selected card only.
+    revealed: Option<(Stored, String)>,
 }
 
 impl Main {
@@ -143,6 +152,12 @@ impl Main {
         if self.deleting.is_some_and(|(id, _)| gone(id)) {
             self.deleting = None;
         }
+        let edited = self.editor.as_ref().and_then(|e| e.of.as_ref());
+        if edited.into_iter().chain(&self.copying).any(|of| of.outdated(&db)) {
+            self.close_dialog();
+        }
+        let selected = self.selected();
+        self.revealed.take_if(|(of, _)| Some(of.id) != selected || of.outdated(&db));
     }
 
     fn reload(&mut self) {
@@ -170,6 +185,7 @@ impl Main {
 
     fn search(&mut self, tx: &mut Tx) {
         self.picked = 0;
+        self.revealed = None;
         self.reload();
         tx.scroll_to_y(LIST, 0.0);
     }
@@ -181,6 +197,67 @@ impl Main {
 
     fn selected(&self) -> Option<i64> {
         self.list.entries.get(self.picked).map(|e| e.id)
+    }
+
+    /// Selects a card; a secret shown on another one is dropped.
+    fn select(&mut self, n: usize) {
+        self.picked = n;
+        let selected = self.selected();
+        self.revealed.take_if(|(of, _)| Some(of.id) != selected);
+    }
+
+    /// Drops every clear or edited copy of an entry.
+    fn forget(&mut self) {
+        self.revealed = None;
+        self.close_dialog();
+    }
+
+    fn open_dialog(&mut self) {
+        self.query.focused = false;
+        self.stack_open = false;
+    }
+
+    fn add_entry(&mut self) {
+        self.open_dialog();
+        // A built-in filter is no group to file into.
+        let group = self.filter.as_ref().filter(|f| self.list.groups.contains(f));
+        self.editor = Some(Editor::add(group.map_or("", String::as_str)));
+    }
+
+    fn edit_entry(&mut self, id: i64) {
+        let Some(entry) = self.list.entries.iter().find(|e| e.id == id) else { return };
+        if entry.preview == Preview::Sealed {
+            return self.notify("Unmask this item before editing");
+        }
+        let text = entry.text;
+        let Some(of) = Stored::read(&self.db, id) else { return };
+        self.open_dialog();
+        self.editor = Some(Editor::edit(of, text));
+    }
+
+    fn open_copy_as(&mut self, id: i64) {
+        self.copying = Stored::read(&self.db, id);
+        self.open_dialog();
+    }
+
+    fn set_sensitive(&mut self, id: i64, sensitive: bool) {
+        let dir = &self.data_dir;
+        let done = self.db.set_item_sensitive(id, sensitive, || crypto::get_or_create_key(dir));
+        self.revealed = None;
+        match done {
+            Ok(()) if sensitive => self.notify("Masked & encrypted"),
+            Ok(()) => self.notify("Unmasked"),
+            Err(e) => self.notify(format!("Failed: {e}")),
+        }
+        self.changed();
+    }
+
+    fn reveal(&mut self, id: i64) {
+        let dir = &self.data_dir;
+        match self.db.reveal_item(id, || crypto::get_or_create_key(dir)) {
+            Ok(clear) => self.revealed = Stored::read(&self.db, id).map(|of| (of, clear)),
+            Err(e) => self.notify(format!("Couldn't reveal: {e}")),
+        }
     }
 
     /// After a change to the history: the popup reads it again and answers with `sync`.
@@ -206,7 +283,7 @@ impl Main {
     /// Copies the entry and stays open: the main window never pastes.
     fn copy(&mut self, n: usize) {
         let Some(id) = self.list.entries.get(n).map(|e| e.id) else { return };
-        self.picked = n;
+        self.select(n);
         self.copy_id(id);
     }
 
@@ -400,13 +477,21 @@ impl Main {
         self.popup.update(|popup, _| popup.open_settings());
     }
 
-    fn reveal(&self, tx: &mut Tx) {
+    fn scroll_to_picked(&self, tx: &mut Tx) {
         if let Some(entry) = self.list.entries.get(self.picked) {
             tx.scroll_into_view(row_key(entry.id));
         }
     }
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // A dialog's fields keep every key but this one.
+        if self.editor.is_some() || self.copying.is_some() {
+            if ev.key != Key::Escape {
+                return false;
+            }
+            self.close_dialog();
+            return true;
+        }
         // The stack list closes before the window does.
         if self.stack_open && ev.key == Key::Escape {
             self.stack_open = false;
@@ -449,8 +534,8 @@ impl Main {
             Action::Select(to) => {
                 let room = self.size.get().1 - HEADER - 60.0;
                 let page = browse::page_size(room, ROW);
-                self.picked = browse::moved(self.picked, self.list.entries.len(), page, to);
-                self.reveal(tx);
+                self.select(browse::moved(self.picked, self.list.entries.len(), page, to));
+                self.scroll_to_picked(tx);
             }
             Action::Activate => match self.preview.as_ref().map(|p| p.id) {
                 Some(id) => {
@@ -488,7 +573,10 @@ impl Main {
                 }
             }
             Action::ClosePicker => self.close_picker(),
-            Action::Close => tx.close_window(),
+            Action::Close => {
+                self.forget();
+                tx.close_window();
+            }
             // The popup's own keys, which `main_action` does not give.
             Action::Copy | Action::Filter(_) | Action::ResetSize | Action::ToggleSize | Action::LeaveGroup | Action::Ignore => {}
         }
@@ -537,6 +625,71 @@ impl Picks for Main {
                     picker.error = Some(e);
                 }
             }
+        }
+    }
+}
+
+impl Edits for Main {
+    fn editor(&mut self) -> &mut Option<Editor> {
+        &mut self.editor
+    }
+
+    fn spare_field(&mut self) -> &mut TextEdit {
+        &mut self.query
+    }
+
+    fn save_entry(&mut self) {
+        let Some(editor) = &mut self.editor else { return };
+        let label = Some(editor.label.text.trim().to_owned()).filter(|l| !l.is_empty());
+        let content = match &editor.of {
+            Some(of) if !editor.text => of.raw.clone(),
+            _ => editor.content.text.trim().to_owned(),
+        };
+        if content.is_empty() {
+            return;
+        }
+        let dir = &self.data_dir;
+        let key = || crypto::get_or_create_key(dir);
+        let (saved, done, failed) = match &editor.of {
+            Some(of) => (self.db.edit_item(of.id, content, label, key), "Item updated", "Failed to update"),
+            None => {
+                let group = editor.group.text.trim().to_owned();
+                editor.error = picker::reserved(&self.list.system, &group);
+                if editor.error.is_some() {
+                    return;
+                }
+                let group = Some(group).filter(|g| !g.is_empty());
+                let added = self.db.add_manual_item_and_seal(content, label, group, key);
+                (added.map(|_| ()), "Item added", "Failed to add")
+            }
+        };
+        match saved {
+            Ok(()) => {
+                self.close_dialog();
+                self.notify(done);
+            }
+            Err(e) => self.notify(format!("{failed}: {e}")),
+        }
+        self.changed();
+    }
+
+    fn close_dialog(&mut self) {
+        self.editor = None;
+        self.copying = None;
+        self.query.focused = true;
+    }
+
+    fn copy_as(&mut self, transform: &'static str, label: &'static str) {
+        let Some(id) = self.copying.as_ref().map(|of| of.id) else { return };
+        let dir = &self.data_dir;
+        let copied = paste::transformed_item(&self.db, id, transform, || crypto::get_or_create_key(dir))
+            .and_then(|(out, secret)| (self.writer)(out, secret));
+        match copied {
+            Ok(()) => {
+                self.close_dialog();
+                self.notify(format!("Copied as {label}"));
+            }
+            Err(e) => self.notify(format!("Failed: {e}")),
         }
     }
 }
@@ -714,8 +867,24 @@ fn content(s: &Main, n: usize, p: &Palette) -> El {
                 Some(description) => body.child(label(description)),
                 None => body,
             };
+            let id = entry.id;
+            let link = |key: String, label: &'static str| {
+                row().key(key).label(label).child(text(label).font(small(10.0, 600.0)).color(p.accent.alpha(0.8)))
+            };
+            if let Some((_, clear)) = s.revealed.as_ref().filter(|(of, _)| of.id == id) {
+                let secret = words(clear.clone(), 3).font(tok::TextStyle::new(13.0, 400.0).mono().lh(20.0));
+                let hide = link(format!("hide-{id}"), "Hide").on_press_tx(|s: &mut Main, _| s.revealed = None);
+                return body.child(secret).child(row().child(hide));
+            }
             let lock = icon(&icons::LOCK, 13.0).color(p.pinned.alpha(0.7));
-            body.child(row().gap(10.0).center_y().child(lock).child(words(entry.content.clone(), 1)))
+            let mut masked = row().gap(10.0).center_y().child(lock).child(words(entry.content.clone(), 1));
+            if entry.text {
+                masked = masked.child(link(format!("reveal-{id}"), "Reveal").on_press_tx(move |s: &mut Main, _| {
+                    s.select(n);
+                    s.reveal(id);
+                }));
+            }
+            body.child(masked)
         }
         Preview::Text(paths) if entry.files => paths.lines().fold(body, |body, path| {
             let name = base_name(path);
@@ -750,22 +919,44 @@ fn card(s: &Main, n: usize) -> El {
     let faint = p.fg.alpha(0.4);
     let button = |key: &str, drawing, name, ink| icon_button(format!("{key}-{id}"), drawing, name, ink, Color::TRANSPARENT);
     let (pin, pin_ink) = if pinned { ("Unpin", p.pinned) } else { ("Pin", faint) };
-    let actions = row()
-        .gap(2.0)
-        .child(button("queue", &icons::STACK, "Add to paste stack", faint).on_press_tx(move |s: &mut Main, _| {
-            s.picked = n;
+    let mut actions = row().gap(2.0).child(button("queue", &icons::STACK, "Add to paste stack", faint).on_press_tx(
+        move |s: &mut Main, _| {
+            s.select(n);
             s.queue();
-        }))
+        },
+    ));
+    let sealed = entry.preview == Preview::Sealed;
+    if entry.text {
+        if !sealed {
+            actions = actions.child(button("as", &icons::COPY_AS, "Copy as\u{2026}", faint).on_press_tx(move |s: &mut Main, _| {
+                s.select(n);
+                s.open_copy_as(id);
+            }));
+        }
+        let (drawing, name, ink) = match sealed {
+            true => (&icons::LOCK, "Unmask & decrypt", p.pinned),
+            false => (&icons::UNLOCK, "Mask & encrypt", faint),
+        };
+        actions = actions.child(button("mask", drawing, name, ink).on_press_tx(move |s: &mut Main, _| {
+            s.select(n);
+            s.set_sensitive(id, !sealed);
+        }));
+    }
+    let actions = actions
         .child(button("pin", &icons::PIN, pin, pin_ink).on_press_tx(move |s: &mut Main, _| {
-            s.picked = n;
+            s.select(n);
             s.pin();
         }))
+        .child(button("edit", &icons::EDIT, "Edit", faint).on_press_tx(move |s: &mut Main, _| {
+            s.select(n);
+            s.edit_entry(id);
+        }))
         .child(button("file", &icons::SAVE, "Add to group", faint).on_press_tx(move |s: &mut Main, _| {
-            s.picked = n;
+            s.select(n);
             s.open_picker();
         }))
         .child(button("delete", &icons::DELETE, "Delete", faint).on_press_tx(move |s: &mut Main, _| {
-            s.picked = n;
+            s.select(n);
             s.delete();
         }));
     let mut body = col().grow(1.0).min_w(0.0).gap(4.0).child(content(s, n, &p));
@@ -832,11 +1023,11 @@ fn card(s: &Main, n: usize) -> El {
         .child(row().w_full().gap(8.0).center_y().child(meta).child(copy))
         // As in the app: a click copies, except on a pinned card, which it selects.
         .on_press_tx(move |s: &mut Main, _| match pinned {
-            true => s.picked = n,
+            true => s.select(n),
             false => s.copy(n),
         })
         .on_secondary_press(move |s: &mut Main, _, _| {
-            s.picked = n;
+            s.select(n);
             s.open_preview();
         });
     // The mark on the left edge.
@@ -1032,6 +1223,20 @@ fn header(s: &Main, p: &Palette) -> El {
         .child(capture)
         .child(el().grow(1.0))
         .child(stack)
+        .child(
+            row()
+                .key("add-item")
+                .h(26.0)
+                .px(10.0)
+                .gap(6.0)
+                .radius(6.0)
+                .center_y()
+                .fill(p.accent)
+                .label("Add")
+                .child(icon(&icons::SAVE, 10.0).color(p.on_accent))
+                .child(text("Add").font(small(11.0, 600.0)).color(p.on_accent))
+                .on_press_tx(|s: &mut Main, _| s.add_entry()),
+        )
         .child(button("gear", &icons::GEAR, "Settings", p.fg.alpha(0.55)).on_press_tx(|s: &mut Main, _| s.open_settings()))
         .child(
             button("help", &icons::HELP, "Help", p.fg.alpha(0.55))
@@ -1321,6 +1526,12 @@ fn view(s: &Main, cx: &mut Cx<Main>) -> El {
     if let Some(picker) = &s.picker {
         root = root.child(picker::view::<Main>(picker, &s.list, s.palette()));
     }
+    if let Some(open) = &s.editor {
+        root = root.child(editor::view::<Main>(open, &s.list.groups, s.palette()));
+    }
+    if s.copying.is_some() {
+        root = root.child(editor::copy_as_view::<Main>(s.palette()));
+    }
     root
 }
 
@@ -1371,6 +1582,10 @@ fn app(
                 dark: Cell::new(true),
                 accent: Cell::new(None),
                 copier: Box::new(move |id| paste::copy_item(&clips, id, || crypto::get_or_create_key(&dir))),
+                writer: Box::new(paste::put_text_on_clipboard),
+                editor: None,
+                copying: None,
+                revealed: None,
             };
             main.sync(stack, paused);
             main
@@ -1380,6 +1595,7 @@ fn app(
                 s.refresh();
             }
         })
+        .on_close(|s, _| s.forget())
 }
 
 /// The window to hand to `rune::open_window`, and the way to its state.
@@ -1420,6 +1636,7 @@ mod tests {
         popup: Runtime<Popup>,
         main: Runtime<Main>,
         copied: Rc<RefCell<Vec<i64>>>,
+        written: Rc<RefCell<Vec<(String, bool)>>>,
     }
 
     impl Windows {
@@ -1441,8 +1658,14 @@ mod tests {
                 seen.borrow_mut().push(id);
                 Ok(())
             });
+            let written: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+            let seen = written.clone();
+            main.state.writer = Box::new(move |text, secret| {
+                seen.borrow_mut().push((text, secret));
+                Ok(())
+            });
             main.frame(0.0);
-            Windows { dir, db, popup, main, copied }
+            Windows { dir, db, popup, main, copied, written }
         }
 
         /// Lets both windows take what the other sent.
@@ -1472,6 +1695,10 @@ mod tests {
             self.press(Key::Command(c), Mods { cmd: true, ctrl: true, ..Mods::default() });
         }
 
+        fn ctrl_enter(&mut self) {
+            self.press(Key::Enter, Mods { cmd: true, ctrl: true, ..Mods::default() });
+        }
+
         fn typed(&mut self, text: &str) {
             for c in text.chars() {
                 self.plain(Key::Text(c.to_string()));
@@ -1498,6 +1725,268 @@ mod tests {
             drop((self.popup, self.main, self.db));
             std::fs::remove_dir_all(self.dir).unwrap();
         }
+    }
+
+    fn history(w: &Windows) -> Vec<ortu_core::db::ClipboardItem> {
+        let mut items = w.db.get_history(None).unwrap();
+        items.sort_by_key(|i| i.id);
+        items
+    }
+
+    fn raw(w: &Windows, id: i64) -> String {
+        w.db.get_item_payload(id).unwrap().1
+    }
+
+    /// Whether any database file holds the words in clear.
+    fn on_disk(w: &Windows, words: &str) -> bool {
+        std::fs::read_dir(&w.dir).unwrap().any(|file| {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap_or_default();
+            bytes.windows(words.len()).any(|part| part == words.as_bytes())
+        })
+    }
+
+    fn shows_text(w: &Windows, part: &str) -> bool {
+        w.texts().iter().any(|t| t.contains(part))
+    }
+
+    /// One masked entry, encrypted with the key of this window's own directory.
+    fn masked(name: &str) -> (Windows, i64) {
+        let mut w = Windows::open(name, |db| {
+            db.insert_item("hunter2".into(), None).unwrap();
+            db.insert_item("beta".into(), None).unwrap();
+        });
+        let id = w.id("hunter2");
+        w.click(&format!("mask-{id}"));
+        (w, id)
+    }
+
+    #[test]
+    fn the_add_button_creates_a_manual_entry_by_hand() {
+        let mut w = Windows::open("add", two);
+        w.click("add-item");
+        assert!(w.shows("Add Item") && w.shows("Manually add text to your library"));
+        w.typed("first");
+        w.plain(Key::Enter);
+        w.typed("second");
+        w.click("editor-label");
+        w.typed("Note");
+        w.click("editor-content");
+        w.ctrl_enter();
+        assert!(w.shows("Item added") && !w.shows("Manually add text to your library"));
+        let item = history(&w).pop().unwrap();
+        assert_eq!((item.raw_content.as_str(), item.description.as_deref()), ("first\nsecond", Some("Note")));
+        assert!(item.is_manual && item.is_permanent && item.groups.is_empty());
+        assert!(w.popup.state.list.entries.iter().any(|e| e.id == item.id));
+        w.close();
+    }
+
+    #[test]
+    fn the_add_dialog_needs_content_and_escape_drops_it() {
+        let mut w = Windows::open("add-empty", two);
+        w.click("add-item");
+        w.typed("  ");
+        w.click("editor-save");
+        assert!(w.shows("Manually add text to your library"));
+        w.plain(Key::Escape);
+        assert!(!w.shows("Manually add text to your library") && history(&w).len() == 2);
+        w.close();
+    }
+
+    #[test]
+    fn a_manual_entry_for_a_secure_group_is_never_stored_in_clear() {
+        let mut w = Windows::open("add-secure", |db| {
+            db.create_group("Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+        });
+        w.click("group-Vault");
+        w.click("add-item");
+        w.typed("topsecretvalue");
+        w.click("editor-group");
+        // The shown group is already filled in.
+        w.plain(Key::Enter);
+        let id = w.ids()[0];
+        assert!(ortu_core::crypto::is_encrypted(&raw(&w, id)));
+        assert!(!on_disk(&w, "topsecretvalue") && !shows_text(&w, "topsecretvalue"));
+        w.close();
+    }
+
+    #[test]
+    fn a_built_in_name_is_refused_as_the_group_of_a_new_entry() {
+        let mut w = Windows::open("add-built-in", |db| {
+            db.insert_auto_grouped_content("text", "https://a.example".into(), vec![("URL".into(), 1.0)], false)
+                .unwrap();
+        });
+        w.click("add-item");
+        w.typed("words");
+        w.click("editor-group");
+        w.typed("url");
+        w.plain(Key::Enter);
+        assert!(shows_text(&w, "is a built-in group") && history(&w).len() == 1);
+        w.close();
+    }
+
+    #[test]
+    fn the_edit_button_changes_content_and_label() {
+        let mut w = Windows::open("edit", two);
+        let id = w.id("alpha");
+        w.click(&format!("edit-{id}"));
+        assert!(w.shows("Edit Item") && w.shows("Changes apply immediately on save"));
+        w.typed(" more  ");
+        w.click("editor-label");
+        w.typed(&"x".repeat(85));
+        assert!(w.shows("80/80"));
+        w.plain(Key::Enter);
+        assert!(w.shows("Item updated") && !w.shows("Edit Item"));
+        assert_eq!(raw(&w, id), "alpha more");
+        let item = &w.db.get_items_by_ids(&[id]).unwrap()[0];
+        assert_eq!(item.description.as_deref(), Some("x".repeat(80).as_str()));
+        assert!(w.copied.borrow().is_empty());
+        w.close();
+    }
+
+    #[test]
+    fn a_masked_entry_cannot_be_edited() {
+        let (mut w, id) = masked("edit-masked");
+        w.click(&format!("edit-{id}"));
+        assert!(w.shows("Unmask this item before editing") && !w.shows("Edit Item"));
+        assert!(!shows_text(&w, "hunter2"));
+        w.close();
+    }
+
+    #[test]
+    fn an_open_editor_closes_when_its_entry_is_sealed_or_deleted_elsewhere() {
+        let mut w = Windows::open("edit-sealed", |db| {
+            two(db);
+            db.create_group("Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+        });
+        let id = w.id("alpha");
+        w.click(&format!("edit-{id}"));
+        w.db.add_to_group_and_seal(id, "Vault", || Ok([7; 32])).unwrap();
+        w.popup.state.reread();
+        w.settle();
+        assert!(!w.shows("Edit Item") && !shows_text(&w, "alpha"));
+        let id = w.id("beta");
+        w.click(&format!("edit-{id}"));
+        w.db.delete_item(id).unwrap();
+        w.popup.state.reread();
+        w.settle();
+        assert!(!w.shows("Edit Item"));
+        w.close();
+    }
+
+    #[test]
+    fn mask_encrypts_and_unmask_restores_the_text() {
+        let (mut w, id) = masked("mask");
+        assert!(w.shows("Masked & encrypted") && !shows_text(&w, "hunter2"));
+        assert!(ortu_core::crypto::is_encrypted(&raw(&w, id)) && !on_disk(&w, "hunter2"));
+        w.click(&format!("mask-{id}"));
+        assert!(w.shows("Unmasked") && w.shows("hunter2"));
+        assert_eq!(raw(&w, id), "hunter2");
+        w.close();
+    }
+
+    #[test]
+    fn an_entry_of_a_secure_group_cannot_be_unmasked() {
+        let mut w = Windows::open("unmask-secure", |db| {
+            let id = db.insert_item("hunter2".into(), None).unwrap();
+            db.create_group("Vault".into()).unwrap();
+            db.set_group_secure("Vault", true).unwrap();
+            db.add_to_group(id, "Vault".into()).unwrap();
+        });
+        let dir = w.dir.clone();
+        w.db.seal_secure_groups(|| ortu_core::crypto::get_or_create_key(&dir)).unwrap();
+        w.click("group-Vault");
+        let id = w.ids()[0];
+        w.click(&format!("mask-{id}"));
+        assert!(w.shows("Failed: This entry is in a secure group; remove it from the group first"));
+        assert!(ortu_core::crypto::is_encrypted(&raw(&w, id)));
+        w.close();
+    }
+
+    #[test]
+    fn reveal_shows_the_secret_until_hidden() {
+        let (mut w, id) = masked("reveal");
+        w.click(&format!("reveal-{id}"));
+        assert!(w.shows("hunter2") && w.copied.borrow().is_empty());
+        w.click(&format!("hide-{id}"));
+        assert!(!shows_text(&w, "hunter2") && w.main.state.revealed.is_none());
+        w.close();
+    }
+
+    #[test]
+    fn a_revealed_secret_is_dropped_when_the_selection_the_search_or_the_window_goes() {
+        let (mut w, id) = masked("reveal-drop");
+        let reveal = format!("reveal-{id}");
+        let gone = |w: &Windows| !shows_text(w, "hunter2") && w.main.state.revealed.is_none();
+        w.click(&reveal);
+        let down = w.ids().iter().position(|i| *i == id) == Some(0);
+        w.plain(if down { Key::Down } else { Key::Up });
+        assert!(gone(&w), "selection");
+        w.click(&reveal);
+        w.click("nav-Text");
+        assert!(gone(&w), "filter");
+        w.click(&reveal);
+        assert!(w.shows("hunter2"));
+        w.plain(Key::Escape);
+        assert!(gone(&w), "window");
+        w.close();
+    }
+
+    #[test]
+    fn a_revealed_secret_is_dropped_when_its_entry_changes_elsewhere() {
+        let (mut w, id) = masked("reveal-elsewhere");
+        w.click(&format!("reveal-{id}"));
+        w.db.set_raw_and_sensitive(id, "enc:v1:other", true).unwrap();
+        w.popup.state.reread();
+        w.settle();
+        assert!(!shows_text(&w, "hunter2") && w.main.state.revealed.is_none());
+        w.close();
+    }
+
+    #[test]
+    fn a_reveal_without_its_key_says_why() {
+        let mut w = Windows::open("reveal-bad", |db| {
+            let id = db.insert_item("hunter2".into(), None).unwrap();
+            db.set_raw_and_sensitive(id, &ortu_core::crypto::encrypt(&[7; 32], "hunter2").unwrap(), true).unwrap();
+        });
+        let id = w.ids()[0];
+        w.click(&format!("reveal-{id}"));
+        assert!(shows_text(&w, "Couldn't reveal: ") && !shows_text(&w, "hunter2"));
+        w.close();
+    }
+
+    #[test]
+    fn copy_as_transforms_the_text_without_touching_the_entry() {
+        let mut w = Windows::open("copy-as", two);
+        let id = w.id("alpha");
+        w.click(&format!("as-{id}"));
+        assert!(w.shows("Copy as\u{2026}") && w.shows("Transform, then copy to clipboard"));
+        for (_, label) in crate::editor::TRANSFORMS {
+            assert!(w.shows(label), "{label}");
+        }
+        w.click("as-uppercase");
+        assert_eq!(*w.written.borrow(), [("ALPHA".to_owned(), false)]);
+        assert!(w.shows("Copied as UPPERCASE") && !w.shows("Transform, then copy to clipboard"));
+        assert_eq!(raw(&w, id), "alpha");
+        w.click(&format!("as-{id}"));
+        w.click("as-json_pretty");
+        assert!(shows_text(&w, "Failed: ") && w.written.borrow().len() == 1);
+        w.close();
+    }
+
+    #[test]
+    fn copy_as_is_not_offered_for_a_secret_and_closes_when_its_entry_is_masked_elsewhere() {
+        let (mut w, id) = masked("copy-as-masked");
+        let keys: Vec<String> = w.main.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(!keys.contains(&format!("as-{id}")));
+        let beta = w.id("beta");
+        w.click(&format!("as-{beta}"));
+        w.db.set_item_sensitive(beta, true, || Ok([7; 32])).unwrap();
+        w.popup.state.reread();
+        w.settle();
+        assert!(!w.shows("Transform, then copy to clipboard") && w.written.borrow().is_empty());
+        w.close();
     }
 
     fn two(db: &ClipboardDB) {

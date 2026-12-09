@@ -1,6 +1,5 @@
 //! Encryption lives in `ortu-core`; this only locates the key for the Tauri app.
 
-pub use ortu_core::crypto::{decrypt, encrypt, is_encrypted};
 use tauri::{AppHandle, Manager};
 
 pub fn get_or_create_key(app: &AppHandle) -> Result<[u8; 32], String> {

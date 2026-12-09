@@ -64,6 +64,83 @@ pub fn plaintext(
     }
 }
 
+/// The "Copy as" transforms.
+pub fn transform(content: &str, transform: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+    let json = || serde_json::from_str::<serde_json::Value>(content).map_err(|e| e.to_string());
+    let utf8 = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|e| e.to_string());
+    Ok(match transform {
+        "trim" => content.trim().to_string(),
+        "uppercase" => content.to_uppercase(),
+        "lowercase" => content.to_lowercase(),
+        "slugify" => content
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-"),
+        "json_pretty" => serde_json::to_string_pretty(&json()?).map_err(|e| e.to_string())?,
+        "json_minify" => serde_json::to_string(&json()?).map_err(|e| e.to_string())?,
+        "base64_encode" => B64.encode(content),
+        "base64_decode" => utf8(B64.decode(content).map_err(|e| e.to_string())?)?,
+        "url_encode" => url_encode(content),
+        "url_decode" => utf8(url_decode(content))?,
+        _ => return Err("Unknown transform".to_string()),
+    })
+}
+
+/// Percent encoding of everything but the unreserved characters.
+fn url_encode(content: &str) -> String {
+    content
+        .bytes()
+        .map(|b| match b {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Undoes percent encoding; a `%` not followed by two hex digits stays, and so does `+`.
+fn url_decode(content: &str) -> Vec<u8> {
+    let bytes = content.as_bytes();
+    let hex = |at: usize| bytes.get(at).and_then(|&b| char::from(b).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// A text entry after a transform, and whether it is a secret.
+pub fn transformed_item(
+    db: &ClipboardDB,
+    id: i64,
+    name: &str,
+    key: impl FnOnce() -> Result<[u8; 32], String>,
+) -> Result<(String, bool), String> {
+    let (content_type, raw) = db.get_item_payload(id).map_err(|e| e.to_string())?;
+    if content_type != "text" {
+        return Err("Transforms apply to text items only".to_string());
+    }
+    let secret = crypto::is_encrypted(&raw);
+    Ok((transform(&plaintext(&raw, key)?, name)?, secret))
+}
+
 /// Whether macOS lets this process send keystrokes to other applications.
 #[cfg(target_os = "macos")]
 pub fn accessibility_trusted() -> bool {
@@ -329,6 +406,20 @@ fn record_selection(
 mod tests {
     fn no_key() -> Result<[u8; 32], String> {
         Err("no key was expected".to_string())
+    }
+
+    #[test]
+    fn the_copy_as_transforms_do_what_the_app_names() {
+        let ok = |content: &str, name: &str| super::transform(content, name).unwrap();
+        assert_eq!(ok(" A b ", "trim"), "A b");
+        assert_eq!(ok(" Hello, World! ", "slugify"), "hello-world");
+        assert_eq!(ok(r#"{"a":[1]}"#, "json_pretty"), "{\n  \"a\": [\n    1\n  ]\n}");
+        assert_eq!(ok("{ \"a\" : 1 }", "json_minify"), r#"{"a":1}"#);
+        assert_eq!(ok(&ok("año", "base64_encode"), "base64_decode"), "año");
+        assert_eq!(ok("a b+ñ~", "url_encode"), "a%20b%2B%C3%B1~");
+        assert_eq!(ok("a%20b+%C3%b1%zz%4", "url_decode"), "a b+ñ%zz%4");
+        assert!(super::transform("%FF", "url_decode").is_err());
+        assert_eq!(super::transform("x", "rot13"), Err("Unknown transform".to_string()));
     }
 
     #[test]

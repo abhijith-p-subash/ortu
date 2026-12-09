@@ -11,6 +11,7 @@
 
 mod browse;
 mod capture;
+mod editor;
 mod entry;
 mod help;
 mod icons;
