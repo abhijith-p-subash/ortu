@@ -37,8 +37,6 @@ jobs:
           - os: windows-latest
             asset: ortu-native-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
-    env:
-      TAG: ${{ github.event_name == 'push' && 'native' || inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -66,10 +64,24 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
+
+  # One job attaches everything, so the builds do not race to create the release.
+  publish:
+    needs: build
+    if: ${{ always() && (github.event_name == 'push' || inputs.release_tag != '') }}
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event_name == 'push' && 'native' || inputs.release_tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ortu-native-*
+          merge-multiple: true
+          path: dist
       - name: attach to the release
-        if: env.TAG != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --title "Native build (rolling)" --notes "Latest native build, replaced on every run. Installed by install.sh." || gh release view "$TAG" >/dev/null
-          gh release upload "$TAG" "${{ matrix.asset }}" --clobber
+          ls -l dist
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --title "Native build (rolling)" --notes "Latest native build, replaced on every run. Installed by install.sh."
+          gh release upload "$TAG" dist/* --clobber

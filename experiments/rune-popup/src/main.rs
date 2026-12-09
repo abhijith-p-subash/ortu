@@ -9,6 +9,9 @@
 //! `ortu --settings` opens the settings window, which also has the help;
 //! `ortu --main` opens the main window (also "Open Ortu" in the tray).
 
+// A console window would open next to the popup; messages are only for developers.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod browse;
 mod capture;
 mod editor;
@@ -1205,6 +1208,9 @@ fn main() {
         } else {
             window.macos(MacWindowOptions::default())
         };
+        // The popup is not an application: keep it off the taskbar.
+        #[cfg(windows)]
+        let options = options.windows(|w| w.skip_taskbar(true));
         let windows: Vec<rune::AnyWindowSpec> =
             vec![WindowSpec::from_app("popup", app).configured_options(options).into()];
         windows
