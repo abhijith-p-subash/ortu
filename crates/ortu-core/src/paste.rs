@@ -193,6 +193,52 @@ pub fn put_text_on_clipboard(text: String, secret: bool) -> Result<(), String> {
 /// injected Cmd/Ctrl+V would land as Cmd+Alt+Shift+V and do nothing. Releasing
 /// the keys first clears the OS modifier state so the clean combo registers.
 pub fn release_held_modifiers(enigo: &mut enigo::Enigo) {
+    // Windows treats a lone Alt release as "open the menu bar" and the target
+    // application then swallows the paste: only release what is really held.
+    #[cfg(target_os = "windows")]
+    {
+        use enigo::{Direction, Key, Keyboard};
+        let held = |vk: i32| unsafe { GetAsyncKeyState(vk) } < 0;
+        if held(VK_MENU) {
+            // A key between the Alt press and its release cancels the menu activation.
+            let _ = enigo.key(Key::Other(VK_F24), Direction::Click);
+            let _ = enigo.key(Key::Alt, Direction::Release);
+        }
+        if held(VK_SHIFT) {
+            let _ = enigo.key(Key::Shift, Direction::Release);
+        }
+        if held(VK_CONTROL) {
+            let _ = enigo.key(Key::Control, Direction::Release);
+        }
+        if held(VK_LWIN) || held(VK_RWIN) {
+            let _ = enigo.key(Key::Meta, Direction::Release);
+        }
+        return;
+    }
+    #[cfg(not(target_os = "windows"))]
+    release_all_modifiers(enigo);
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetAsyncKeyState(vk: i32) -> i16;
+}
+#[cfg(target_os = "windows")]
+const VK_SHIFT: i32 = 0x10;
+#[cfg(target_os = "windows")]
+const VK_CONTROL: i32 = 0x11;
+#[cfg(target_os = "windows")]
+const VK_MENU: i32 = 0x12;
+#[cfg(target_os = "windows")]
+const VK_LWIN: i32 = 0x5B;
+#[cfg(target_os = "windows")]
+const VK_RWIN: i32 = 0x5C;
+#[cfg(target_os = "windows")]
+const VK_F24: u32 = 0x87;
+
+#[cfg(not(target_os = "windows"))]
+fn release_all_modifiers(enigo: &mut enigo::Enigo) {
     use enigo::{Direction, Key, Keyboard};
     let _ = enigo.key(Key::Shift, Direction::Release);
     let _ = enigo.key(Key::Alt, Direction::Release);
