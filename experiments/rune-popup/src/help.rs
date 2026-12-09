@@ -77,6 +77,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             (All, "Esc in snippets", "Leave the inputs, then the editor, then close; Enter in an input copies"),
             (Mac, "Open it", "\"Open Ortu\" in the menu bar icon"),
             (Linux, "Open it", "\"Open Ortu\" in the tray menu, or run ortu --main"),
+            (All, "About", concat!("Ortu ", env!("CARGO_PKG_VERSION"), ", native build. A personal fork of Ortu by Abhijith P Subash, MIT license")),
         ],
     ),
     (

@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "ortu-rune-popup"
-version = "0.0.0"
+version = "2.3.0-dev"
 dependencies = [
  "chrono",
  "image",

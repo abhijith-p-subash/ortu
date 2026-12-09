@@ -1894,6 +1894,11 @@ fn app(
                 transfer: None,
             };
             main.sync(stack, paused);
+            // Pasting from the popup silently does nothing without this permission.
+            #[cfg(target_os = "macos")]
+            if !paste::accessibility_trusted() {
+                main.notify("Pasting needs Accessibility: System Settings, Privacy & Security, Accessibility");
+            }
             main
         })
         .on_focus(|s, focused, _| {
