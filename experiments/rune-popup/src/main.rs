@@ -21,6 +21,7 @@ mod picker;
 mod prefs;
 mod preview;
 mod settings;
+mod snippets;
 mod tray;
 mod ui;
 

@@ -204,51 +204,8 @@ pub fn render_snippet(
     clipboard: Option<String>,
     inputs: Option<std::collections::HashMap<String, String>>,
 ) -> Result<String, String> {
-    let now = chrono::Local::now();
-    let mut s = body;
-
-    // {{input:Label}} — values collected from the user before rendering.
-    if let Some(map) = inputs {
-        for (label, value) in map {
-            s = s.replace(&format!("{{{{input:{}}}}}", label), &value);
-        }
-    }
-
-    // {{date:FORMAT}} — chrono strftime, e.g. {{date:%A, %d %b %Y}}.
-    if let Ok(re) = regex::Regex::new(r"\{\{date:([^}]+)\}\}") {
-        s = re
-            .replace_all(&s, |caps: &regex::Captures| now.format(&caps[1]).to_string())
-            .to_string();
-    }
-
-    // Simple built-in variables.
-    s = s
-        .replace("{{date}}", &now.format("%Y-%m-%d").to_string())
-        .replace("{{time}}", &now.format("%H:%M:%S").to_string())
-        .replace("{{datetime}}", &now.format("%Y-%m-%d %H:%M:%S").to_string())
-        .replace("{{clipboard}}", &clipboard.unwrap_or_default());
-
-    // {{uuid}} — a fresh v4 UUID for each occurrence.
-    while s.contains("{{uuid}}") {
-        s = s.replacen("{{uuid}}", &gen_uuid_v4(), 1);
-    }
-
-    // {{cursor}} is a paste-time marker; not meaningful for copy, so strip it.
-    s = s.replace("{{cursor}}", "");
-
-    Ok(s)
-}
-
-/// Generates a random v4 UUID string.
-fn gen_uuid_v4() -> String {
-    let mut b = [0u8; 16];
-    let _ = getrandom::getrandom(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40; // version 4
-    b[8] = (b[8] & 0x3f) | 0x80; // variant
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    )
+    let clipboard = clipboard.unwrap_or_default();
+    ortu_core::snippets::render(&body, &clipboard, &inputs.unwrap_or_default())
 }
 
 #[tauri::command]

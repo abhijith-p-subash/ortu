@@ -41,6 +41,7 @@ stroked!(LOCK, r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 
 stroked!(HELP, r#"<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>"#);
 stroked!(UNLOCK, r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>"#);
 stroked!(COPY_AS, r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>"#);
+stroked!(MORE, r#"<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>"#);
 stroked!(CLOSE, r#"<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>"#);
 
 /// The icon of an entry's category, matched as the app's popup does.

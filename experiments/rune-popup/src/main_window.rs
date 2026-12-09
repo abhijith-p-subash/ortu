@@ -3,14 +3,14 @@
 //! capture pause: this window asks it, and it answers with `sync`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 use ortu_core::db::{ClipboardDB, SidebarCounts};
-use ortu_core::{crypto, paste};
+use ortu_core::{crypto, paste, snippets as core_snippets};
 use rune::tok::{self, type_};
 use rune::{
     App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Icon, Image, ImageCache, Key, KeyEvent, MacWindowOptions,
@@ -24,6 +24,7 @@ use crate::palette::{Palette, palette};
 use crate::picker::{self, Picker, Picks};
 use crate::prefs::Appearance;
 use crate::preview::{self, Previews, Shown};
+use crate::snippets::{self, Filling, Snippets, Snips};
 use crate::ui::{confirm_view, icon_button, kbd, rule, small};
 use crate::{Popup, icons};
 
@@ -112,6 +113,9 @@ pub struct Main {
     copying: Option<Stored>,
     /// The one secret shown in clear, on the selected card only.
     revealed: Option<(Stored, String)>,
+    /// The "more" menu of the top bar.
+    menu: bool,
+    snippets: Option<Snippets>,
 }
 
 impl Main {
@@ -155,6 +159,9 @@ impl Main {
         let edited = self.editor.as_ref().and_then(|e| e.of.as_ref());
         if edited.into_iter().chain(&self.copying).any(|of| of.outdated(&db)) {
             self.close_dialog();
+        }
+        if let Some(open) = &mut self.snippets {
+            open.reload(&db);
         }
         let selected = self.selected();
         self.revealed.take_if(|(of, _)| Some(of.id) != selected || of.outdated(&db));
@@ -209,6 +216,8 @@ impl Main {
     /// Drops every clear or edited copy of an entry.
     fn forget(&mut self) {
         self.revealed = None;
+        self.menu = false;
+        self.snippets = None;
         self.close_dialog();
     }
 
@@ -233,6 +242,29 @@ impl Main {
         let Some(of) = Stored::read(&self.db, id) else { return };
         self.open_dialog();
         self.editor = Some(Editor::edit(of, text));
+    }
+
+    fn open_snippets(&mut self) {
+        self.menu = false;
+        self.open_dialog();
+        let mut open = Snippets::default();
+        open.reload(&self.db);
+        self.snippets = Some(open);
+    }
+
+    /// Renders a snippet and copies it; the list of snippets stays.
+    fn copy_snippet(&mut self, body: &str, inputs: HashMap<String, String>) {
+        let clip = core_snippets::clipboard_value(&self.db);
+        let copied = core_snippets::render(body, &clip, &inputs).and_then(|out| (self.writer)(out, false));
+        match copied {
+            Ok(()) => {
+                if let Some(open) = &mut self.snippets {
+                    open.filling = None;
+                }
+                self.notify("Snippet copied to clipboard");
+            }
+            Err(e) => self.notify(format!("Failed: {e}")),
+        }
     }
 
     fn open_copy_as(&mut self, id: i64) {
@@ -492,8 +524,19 @@ impl Main {
             self.close_dialog();
             return true;
         }
-        // The stack list closes before the window does.
-        if self.stack_open && ev.key == Key::Escape {
+        // Escape leaves the values asked for, then the editor, then the snippets.
+        if let Some(open) = &mut self.snippets {
+            if ev.key != Key::Escape {
+                return false;
+            }
+            if open.filling.take().is_none() && open.draft.take().is_none() {
+                self.close_snippets();
+            }
+            return true;
+        }
+        // The menu and the stack list close before the window does.
+        if (self.menu || self.stack_open) && ev.key == Key::Escape {
+            self.menu = false;
             self.stack_open = false;
             return true;
         }
@@ -691,6 +734,67 @@ impl Edits for Main {
             }
             Err(e) => self.notify(format!("Failed: {e}")),
         }
+    }
+}
+
+impl Snips for Main {
+    fn snippets(&mut self) -> &mut Option<Snippets> {
+        &mut self.snippets
+    }
+
+    fn unused_field(&mut self) -> &mut TextEdit {
+        &mut self.query
+    }
+
+    fn save_snippet(&mut self) {
+        let Some(draft) = self.snippets.as_ref().and_then(|open| open.draft.as_ref()) else { return };
+        let (name, body) = (draft.name.text.trim().to_owned(), draft.body.text.clone());
+        if name.is_empty() || body.trim().is_empty() {
+            return self.notify("Name and body required");
+        }
+        match self.db.upsert_snippet(name, body) {
+            Ok(()) => {
+                if let Some(open) = &mut self.snippets {
+                    open.draft = None;
+                    open.reload(&self.db);
+                }
+                self.notify("Snippet saved");
+            }
+            Err(e) => self.notify(format!("Failed: {e}")),
+        }
+    }
+
+    fn use_snippet(&mut self, id: i64) {
+        let Some(open) = &mut self.snippets else { return };
+        let Some(snippet) = open.list.iter().find(|s| s.id == id) else { return };
+        match Filling::of(snippet) {
+            Some(filling) => open.filling = Some(filling),
+            None => {
+                let body = snippet.body.clone();
+                self.copy_snippet(&body, HashMap::new());
+            }
+        }
+    }
+
+    fn fill_snippet(&mut self) {
+        let Some(filling) = self.snippets.as_ref().and_then(|open| open.filling.as_ref()) else { return };
+        let inputs = filling.fields.iter().map(|(label, typed)| (label.clone(), typed.text.clone())).collect();
+        let body = filling.body.clone();
+        self.copy_snippet(&body, inputs);
+    }
+
+    fn delete_snippet(&mut self, id: i64) {
+        if let Err(e) = self.db.delete_snippet(id) {
+            self.notify(format!("Failed: {e}"));
+        }
+        if let Some(open) = &mut self.snippets {
+            open.reload(&self.db);
+        }
+    }
+
+    fn close_snippets(&mut self) {
+        self.snippets = None;
+        self.query.focused = true;
     }
 }
 
@@ -1209,7 +1313,10 @@ fn header(s: &Main, p: &Palette) -> El {
     let stack_ink = if queued > 0 { p.accent } else { p.fg.alpha(0.55) };
     let mut stack = row().gap(2.0).center_y().child(
         button("stack-button", &icons::STACK, "Paste stack", stack_ink)
-            .on_press_tx(|s: &mut Main, _| s.stack_open = !s.stack_open),
+            .on_press_tx(|s: &mut Main, _| {
+                s.menu = false;
+                s.stack_open = !s.stack_open;
+            }),
     );
     if queued > 0 {
         stack = stack.child(text(queued.to_string()).font(small(10.0, 700.0)).color(p.accent));
@@ -1241,6 +1348,38 @@ fn header(s: &Main, p: &Palette) -> El {
         .child(
             button("help", &icons::HELP, "Help", p.fg.alpha(0.55))
                 .on_press_tx(|s: &mut Main, _| s.popup.update(|popup, _| popup.open_help())),
+        )
+        .child(button("more", &icons::MORE, "More", p.fg.alpha(0.55)).on_press_tx(|s: &mut Main, _| {
+            s.stack_open = false;
+            s.menu = !s.menu;
+        }))
+}
+
+/// The "more" menu of the top bar.
+fn menu_panel(p: &Palette) -> El {
+    col()
+        .key("menu")
+        .pin(Some(HEADER), Some(12.0), None, None)
+        .w(176.0)
+        .padding(6.0)
+        .radius(12.0)
+        .fill(p.surface)
+        .border(1.0, p.overlay.alpha(0.14))
+        .on_press_tx(|_: &mut Main, _| {})
+        .child(
+            row()
+                .key("menu-snippets")
+                .w_full()
+                .h(28.0)
+                .px(10.0)
+                .gap(8.0)
+                .radius(6.0)
+                .center_y()
+                .hover(p.overlay.alpha(0.07))
+                .label("Snippets")
+                .child(icon(&icons::CODE, 12.0).color(p.fg.alpha(0.6)))
+                .child(text("Snippets").font(small(12.0, 500.0)).color(p.fg.alpha(0.75)))
+                .on_press_tx(|s: &mut Main, _| s.open_snippets()),
         )
 }
 
@@ -1497,18 +1636,11 @@ fn view(s: &Main, cx: &mut Cx<Main>) -> El {
         .child(el().w(1.0).h_full().fill(p.overlay.alpha(0.09)))
         .child(col().grow(1.0).min_w(0.0).h_full().child(search_row(s, &p)).child(list));
     let mut root = col().w_full().h_full().fill(p.app).child(header(s, &p)).child(rule(p.overlay.alpha(0.09))).child(body);
-    if let Some(notice) = &s.notice {
-        let toast = row()
-            .px(14.0)
-            .py(8.0)
-            .radius(10.0)
-            .fill(p.surface)
-            .border(1.0, p.overlay.alpha(0.14))
-            .child(text(notice.clone()).font(small(12.0, 500.0)).color(p.fg.alpha(0.8)));
-        root = root.child(row().key("toast").pin(None, Some(0.0), Some(16.0), Some(0.0)).center().child(toast));
-    }
     if s.stack_open {
         root = root.child(stack_panel(s, &p));
+    }
+    if s.menu {
+        root = root.child(menu_panel(&p));
     }
     if let Some(shown) = &s.preview {
         root = root.child(preview::view::<Main>(shown, s.palette(), s.size.get(), "copy"));
@@ -1531,6 +1663,22 @@ fn view(s: &Main, cx: &mut Cx<Main>) -> El {
     }
     if s.copying.is_some() {
         root = root.child(editor::copy_as_view::<Main>(s.palette()));
+    }
+    if let Some(open) = &s.snippets {
+        root = root.child(snippets::view::<Main>(open, s.palette()));
+        if let Some(filling) = &open.filling {
+            root = root.child(snippets::fill_view::<Main>(filling, s.palette()));
+        }
+    }
+    if let Some(notice) = &s.notice {
+        let toast = row()
+            .px(14.0)
+            .py(8.0)
+            .radius(10.0)
+            .fill(p.surface)
+            .border(1.0, p.overlay.alpha(0.14))
+            .child(text(notice.clone()).font(small(12.0, 500.0)).color(p.fg.alpha(0.8)));
+        root = root.child(row().key("toast").pin(None, Some(0.0), Some(16.0), Some(0.0)).center().child(toast));
     }
     root
 }
@@ -1586,6 +1734,8 @@ fn app(
                 editor: None,
                 copying: None,
                 revealed: None,
+                menu: false,
+                snippets: None,
             };
             main.sync(stack, paused);
             main
@@ -1986,6 +2136,171 @@ mod tests {
         w.popup.state.reread();
         w.settle();
         assert!(!w.shows("Transform, then copy to clipboard") && w.written.borrow().is_empty());
+        w.close();
+    }
+
+    /// The window with its snippets dialog open.
+    fn snippets(name: &str, fill: impl FnOnce(&ClipboardDB)) -> Windows {
+        let mut w = Windows::open(name, fill);
+        w.click("more");
+        w.click("menu-snippets");
+        w
+    }
+
+    fn snippet(w: &Windows, name: &str) -> ortu_core::db::Snippet {
+        w.db.list_snippets().unwrap().into_iter().find(|s| s.name == name).unwrap()
+    }
+
+    fn save_snippet(db: &ClipboardDB, name: &str, body: &str) {
+        db.upsert_snippet(name.into(), body.into()).unwrap();
+    }
+
+    #[test]
+    fn the_more_menu_opens_the_snippets_and_escape_closes_them() {
+        let mut w = Windows::open("snippets-open", two);
+        w.click("more");
+        assert!(w.shows("Snippets"));
+        w.plain(Key::Escape);
+        assert!(!w.shows("Snippets"));
+        w.click("more");
+        w.click("menu-snippets");
+        assert!(w.shows("Reusable text with smart variables"));
+        assert!(w.shows("No snippets yet.") && w.shows("Create one to reuse text with variables."));
+        w.plain(Key::Escape);
+        assert!(!w.shows("Reusable text with smart variables"));
+        assert!(w.main.state.query.focused);
+        w.close();
+    }
+
+    #[test]
+    fn a_new_snippet_is_saved_by_name_and_body() {
+        let mut w = snippets("snippets-new", two);
+        w.click("snippet-new");
+        assert!(shows_text(&w, "{{clipboard}} {{date}} {{time}} {{datetime}} {{date:%d %b %Y}} {{uuid}} {{input:Name}}"));
+        w.typed(" Notes ");
+        w.click("snippet-body");
+        w.typed("one");
+        w.plain(Key::Enter);
+        w.typed("two");
+        w.click("snippet-save");
+        assert_eq!(snippet(&w, "Notes").body, "one\ntwo");
+        assert!(w.shows("Snippet saved") && w.shows("Notes"));
+        w.close();
+    }
+
+    #[test]
+    fn a_snippet_needs_a_name_and_a_body() {
+        let mut w = snippets("snippets-empty", two);
+        w.click("snippet-new");
+        w.typed("Notes");
+        w.click("snippet-save");
+        assert!(w.shows("Name and body required"));
+        assert!(w.db.list_snippets().unwrap().is_empty());
+        w.close();
+    }
+
+    #[test]
+    fn a_snippet_is_edited_and_cancel_or_escape_drop_the_change() {
+        let mut w = snippets("snippets-edit", |db| save_snippet(db, "Sign", "Bye"));
+        let id = snippet(&w, "Sign").id;
+        for cancel in [true, false] {
+            w.click(&format!("snippet-edit-{id}"));
+            w.click("snippet-body");
+            w.typed("!");
+            if cancel {
+                w.click("snippet-cancel");
+            } else {
+                w.plain(Key::Escape);
+            }
+            assert!(w.shows("Reusable text with smart variables"));
+            assert_eq!(snippet(&w, "Sign").body, "Bye");
+        }
+        w.click(&format!("snippet-edit-{id}"));
+        w.click("snippet-body");
+        w.plain(Key::End);
+        w.typed("!");
+        w.click("snippet-save");
+        assert_eq!(snippet(&w, "Sign").body, "Bye!");
+        assert_eq!(w.db.list_snippets().unwrap().len(), 1);
+        w.close();
+    }
+
+    #[test]
+    fn a_snippet_is_deleted_at_once() {
+        let mut w = snippets("snippets-delete", |db| save_snippet(db, "Sign", "Bye"));
+        let id = snippet(&w, "Sign").id;
+        w.click(&format!("snippet-delete-{id}"));
+        assert!(w.db.list_snippets().unwrap().is_empty());
+        assert!(w.shows("No snippets yet."));
+        w.close();
+    }
+
+    #[test]
+    fn using_a_snippet_copies_it_with_the_first_entry_of_the_history() {
+        let mut w = snippets("snippets-use", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+            save_snippet(db, "Quote", "> {{clipboard}}");
+        });
+        let id = snippet(&w, "Quote").id;
+        w.click(&format!("snippet-use-{id}"));
+        assert_eq!(*w.written.borrow(), [("> alpha".to_owned(), false)]);
+        assert!(w.shows("Snippet copied to clipboard") && w.shows("Reusable text with smart variables"));
+        w.close();
+    }
+
+    #[test]
+    fn a_masked_entry_never_goes_into_a_snippet() {
+        let (mut w, _) = masked("snippets-secret");
+        let id = w.id("beta");
+        w.db.delete_item(id).unwrap();
+        save_snippet(&w.db, "Quote", "[{{clipboard}}]");
+        w.click("more");
+        w.click("menu-snippets");
+        let id = snippet(&w, "Quote").id;
+        w.click(&format!("snippet-use-{id}"));
+        assert_eq!(*w.written.borrow(), [("[]".to_owned(), false)]);
+        assert!(!shows_text(&w, "hunter2"));
+        w.close();
+    }
+
+    #[test]
+    fn a_snippet_with_inputs_asks_for_them_before_copying() {
+        let body = "{{input:Name}} on {{input:Day}}, {{input:Name}}";
+        let mut w = snippets("snippets-inputs", |db| save_snippet(db, "Hi", body));
+        let id = snippet(&w, "Hi").id;
+        w.click(&format!("snippet-use-{id}"));
+        assert!(w.shows("Fill in \u{201c}Hi\u{201d}") && w.shows("Values for this snippet"));
+        assert_eq!(w.texts().iter().filter(|t| *t == "Name").count(), 1);
+        w.plain(Key::Escape);
+        assert!(!w.shows("Values for this snippet") && w.shows("Reusable text with smart variables"));
+        assert!(w.written.borrow().is_empty());
+        for enter in [true, false] {
+            w.click(&format!("snippet-use-{id}"));
+            w.typed("Ana");
+            w.click("snippet-in-1");
+            w.typed("Monday");
+            if enter {
+                w.plain(Key::Enter);
+            } else {
+                w.click("snippet-copy");
+            }
+            assert!(!w.shows("Values for this snippet"));
+            let written = w.written.borrow_mut().pop().unwrap();
+            assert_eq!(written, ("Ana on Monday, Ana".to_owned(), false));
+        }
+        w.close();
+    }
+
+    #[test]
+    fn open_snippet_dialogs_follow_changes_made_elsewhere() {
+        let mut w = snippets("snippets-elsewhere", |db| save_snippet(db, "Hi", "{{input:Name}}"));
+        let id = snippet(&w, "Hi").id;
+        w.click(&format!("snippet-use-{id}"));
+        w.db.delete_snippet(id).unwrap();
+        w.popup.state.reread();
+        w.settle();
+        assert!(!w.shows("Values for this snippet"));
+        assert!(w.shows("No snippets yet."));
         w.close();
     }
 

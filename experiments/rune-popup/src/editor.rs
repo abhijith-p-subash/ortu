@@ -105,15 +105,15 @@ fn input<S: Edits>(edit: &TextEdit, key: &'static str, name: &'static str, p: &P
         .on_edit(move |s: &mut S| target(s, pick))
 }
 
-fn boxed(p: &Palette) -> El {
+pub fn boxed(p: &Palette) -> El {
     col().w_full().px(10.0).py(7.0).radius(8.0).fill(p.overlay.alpha(0.05)).border(1.0, p.overlay.alpha(0.1))
 }
 
-fn title(heading: &'static str, under: &'static str, p: &Palette) -> El {
+pub fn title(heading: impl Into<String>, under: &'static str, p: &Palette) -> El {
     col()
         .grow(1.0)
         .gap(2.0)
-        .child(text(heading).font(tok::TextStyle::new(14.0, 600.0)).color(p.fg))
+        .child(text(heading.into()).font(tok::TextStyle::new(14.0, 600.0)).color(p.fg))
         .child(text(under).font(small(11.0, 400.0)).color(p.fg.alpha(0.35)))
 }
 
@@ -123,7 +123,7 @@ fn close_button<S: Edits>(p: &Palette) -> El {
 }
 
 /// A panel over a scrim; a click outside closes it.
-fn dialog<S: Edits>(key: &'static str, panel: El, width: f32, p: &Palette) -> El {
+pub fn dialog<S: 'static>(key: &'static str, panel: El, width: f32, p: &Palette, close: fn(&mut S)) -> El {
     let panel = panel
         .w_full()
         .max_w(width)
@@ -138,8 +138,8 @@ fn dialog<S: Edits>(key: &'static str, panel: El, width: f32, p: &Palette) -> El
         .key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(p.scrim)
-        .modal(false, S::close_dialog)
-        .on_press_tx(|s: &mut S, _| s.close_dialog())
+        .modal(false, move |s: &mut S| close(s))
+        .on_press_tx(move |s: &mut S, _| close(s))
         .padding(24.0)
         .center()
         .child(panel)
@@ -235,7 +235,7 @@ pub fn view<S: Edits>(editor: &Editor, groups: &[String], p: Palette) -> El {
             .child(button("editor-cancel", "Cancel", p.fg.alpha(0.6), p.overlay.alpha(0.05)).on_press_tx(|s: &mut S, _| s.close_dialog()))
             .child(button("editor-save", save, p.on_accent, fill).on_press_tx(|s: &mut S, _| s.save_entry())),
     );
-    dialog::<S>("editor", panel, 440.0, &p)
+    dialog("editor", panel, 440.0, &p, S::close_dialog)
 }
 
 pub fn copy_as_view<S: Edits>(p: Palette) -> El {
@@ -260,5 +260,5 @@ pub fn copy_as_view<S: Edits>(p: Palette) -> El {
         }
         panel = panel.child(line);
     }
-    dialog::<S>("copy-as", panel, 320.0, &p)
+    dialog("copy-as", panel, 320.0, &p, S::close_dialog)
 }

@@ -9,5 +9,6 @@ pub mod crypto;
 pub mod db;
 pub mod files;
 pub mod paste;
+pub mod snippets;
 #[cfg(target_os = "linux")]
 mod wayland_watch;
