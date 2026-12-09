@@ -329,7 +329,7 @@ impl Main {
             Action::ClosePicker => self.close_picker(),
             Action::Close => tx.close_window(),
             // The popup's own keys, which `main_action` does not give.
-            Action::Copy | Action::Filter(_) | Action::ResetSize | Action::LeaveGroup | Action::Ignore => {}
+            Action::Copy | Action::Filter(_) | Action::ResetSize | Action::ToggleSize | Action::LeaveGroup | Action::Ignore => {}
         }
         true
     }

@@ -31,6 +31,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             (Mac, "Delete or Cmd+Backspace", "Delete the entry"),
             (Linux, "Delete or Super+Backspace", "Delete the entry"),
             (All, "{mod}+T / {mod}+I / {mod}+F", "Show only text, images or files; again to show all (outside groups)"),
+            (All, "{mod}+M", "Maximise, and back to your size"),
             (All, "{mod}+0", "Restore the default window size"),
             (All, "{mod}+,", "Settings and help"),
             (All, "Backspace (empty search)", "Leave the open group"),

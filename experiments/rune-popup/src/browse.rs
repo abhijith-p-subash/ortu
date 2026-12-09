@@ -67,6 +67,7 @@ pub enum Action {
     /// Open the group picker for the selected entry.
     File,
     ResetSize,
+    ToggleSize,
     /// Open the settings window.
     Settings,
     PickMove(Move),
@@ -102,6 +103,9 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
             _ => None,
         },
     };
+    if chord == Some('m') {
+        return Some(Action::ToggleSize);
+    }
     if chord == Some('0') {
         return Some(Action::ResetSize);
     }
@@ -180,7 +184,7 @@ pub fn main_action(ev: &KeyEvent, cx: Context) -> Option<Action> {
         return Some(Action::File);
     }
     match action(ev, Context { in_group: false, ..cx }) {
-        Some(Action::Filter(_) | Action::ResetSize) => None,
+        Some(Action::Filter(_) | Action::ResetSize | Action::ToggleSize) => None,
         other => other,
     }
 }
@@ -318,6 +322,15 @@ pub fn popup_size(saved: Option<&str>) -> (f32, f32) {
         .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
         .map(|(w, h)| (w.clamp(MIN_SIZE.0, 2000.0), h.clamp(MIN_SIZE.1, 1600.0)))
         .unwrap_or(DEFAULT_SIZE)
+}
+
+/// Where maximising goes: to `large`, or from it back to the `remembered` size.
+pub fn toggled_size(current: (f32, f32), large: (f32, f32), remembered: (f32, f32)) -> (f32, f32) {
+    if current == large {
+        remembered
+    } else {
+        large
+    }
 }
 
 pub fn size_setting(size: (f32, f32)) -> String {
@@ -539,6 +552,8 @@ mod tests {
         assert_eq!(popup_size(Some("10x10")), (400.0, 300.0));
         assert_eq!(popup_size(Some("99999x99999")), (2000.0, 1600.0));
         assert_eq!(size_setting((800.4, 599.6)), "800x600");
+        let (large, own) = ((1100.0, 760.0), (800.0, 600.0));
+        assert_eq!((toggled_size(own, large, own), toggled_size(large, large, own)), (large, own));
     }
 
     #[test]

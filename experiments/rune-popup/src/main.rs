@@ -59,6 +59,8 @@ const CARD_LINE: f32 = 18.0;
 /// The entry count and the key hints under the list.
 const FOOTER: f32 = 24.0;
 const SIZE: (f32, f32) = browse::DEFAULT_SIZE;
+/// The maximised size, which fits a laptop screen. It is never remembered.
+const LARGE: (f32, f32) = (1100.0, 760.0);
 const HEADER: f32 = 56.0;
 /// Type filters next to the search: icon, name and the one the history search knows.
 const KINDS: [(&Icon, &str, &str); 3] =
@@ -357,9 +359,21 @@ impl Popup {
     }
 
     fn remember_size(&self) {
+        if self.size.get() == LARGE {
+            return;
+        }
         if let Err(e) = self.db.set_setting("popup_size", &browse::size_setting(self.size.get())) {
             eprintln!("cannot remember the size: {e}");
         }
+    }
+
+    /// Between the large size and the user's own, for macOS, where the panel cannot be dragged.
+    fn toggle_size(&mut self, tx: &mut Tx) {
+        // Kept before growing, to come back to it.
+        self.remember_size();
+        let to = browse::toggled_size(self.size.get(), LARGE, saved_size(&self.db));
+        tx.resize_window_instant(to);
+        self.size.set(to);
     }
 
     fn reset_size(&mut self, tx: &mut Tx) {
@@ -465,6 +479,7 @@ impl Popup {
                 }
             }
             Action::ResetSize => self.reset_size(tx),
+            Action::ToggleSize => self.toggle_size(tx),
             Action::Settings => self.show_settings(tx),
             Action::PickMove(to) => self.move_pick(to, tx),
             Action::Pick => self.pick_selected(tx),
@@ -1483,6 +1498,26 @@ mod tests {
         drop(rt);
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn command_m_toggles_a_large_size_that_is_never_remembered() {
+        let (dir, db, mut rt) = start("maximise", |_| {});
+        let saved = || db.get_setting("popup_size").unwrap();
+        rt.set_viewport((800.0, 600.0), 1.0);
+        rt.frame(1.0 / 60.0);
+
+        ctrl(&mut rt, 'm');
+        // The native host would resize the window: a headless run does it by hand.
+        rt.set_viewport(super::LARGE, 1.0);
+        rt.frame(1.0 / 60.0);
+        rt.state.remember_size();
+        assert_eq!(saved().as_deref(), Some("800x600"));
+
+        // Pressed again it goes back; the choice of size is tested with `toggled_size`.
+        ctrl(&mut rt, 'm');
+        assert_eq!(saved().as_deref(), Some("800x600"));
+        finish(dir, db, rt);
     }
 
     /// Where the element keyed `key` is drawn: x, y, width and height.

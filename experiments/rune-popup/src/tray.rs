@@ -19,7 +19,8 @@ fn icon() -> Result<TrayIcon, image::ImageError> {
     let png = include_bytes!("../../../src-tauri/icons/64x64.png");
     let rgba = image::load_from_memory(png)?.into_rgba8();
     let (width, height) = rgba.dimensions();
-    Ok(TrayIcon::rgba(width, height, rgba.into_raw()))
+    // 18 points, as the app's icon: left alone it fills the height of the macOS menu bar.
+    Ok(TrayIcon::rgba(width, height, rgba.into_raw()).point_size(18.0, 18.0))
 }
 
 /// Must run on the main thread. The icon stays while the returned value lives.
