@@ -1,14 +1,12 @@
 name: "native build"
 
-# Builds the native (Rune) app. Manual only: it never runs on push and never
-# touches the Tauri release workflow. The files go to the rolling `native`
-# release, which install.sh downloads from; clear `release_tag` to keep them
-# only as workflow artifacts.
+# Builds the native (Rune) app, on pushes to main that touch it or by hand. It
+# never touches the Tauri release workflow. The files go to the rolling `native`
+# release, which install.sh downloads from; on a manual run, clear `release_tag`
+# to keep them only as workflow artifacts.
 on:
-  # Until this file is on the default branch GitHub offers no manual run, so a
-  # push to the native branch builds and publishes too.
   push:
-    branches: [experiment/rune-popup]
+    branches: [main]
     paths:
       - ".github/workflows/native.yml"
       - "experiments/rune-popup/**"
