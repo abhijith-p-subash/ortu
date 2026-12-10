@@ -48,8 +48,9 @@ jobs:
         with:
           workspaces: experiments/rune-popup
       - name: test
-        # Windows support is new: its test failures are reported but do not stop the build.
-        continue-on-error: ${{ runner.os == 'Windows' }}
+        # The UI tests need a real display and system dialogs: on Windows (new) and on
+        # the headless macOS runner their failures are reported but do not stop the build.
+        continue-on-error: ${{ runner.os != 'Linux' }}
         working-directory: experiments/rune-popup
         run: cargo test --release
       - name: build
