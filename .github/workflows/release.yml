@@ -1,16 +1,9 @@
 name: "publish"
 
 on:
-  push:
-    branches:
-      - release
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.editorconfig'
+  # Manual only: the native build is published by native.yml. Run this
+  # workflow by hand to publish the legacy Tauri packages.
+  workflow_dispatch:
 
 jobs:
   publish-tauri:
