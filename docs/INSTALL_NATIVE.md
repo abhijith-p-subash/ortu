@@ -1,7 +1,7 @@
 # Installing the native build (agent guide)
 
 Instructions for a coding agent to build and install the native (Rune) Ortu from
-the `experiment/rune-popup` branch, until packaged releases exist. Linux and macOS.
+this repository, until packaged releases exist. Linux, macOS and Windows.
 
 Rules for the agent: never print clipboard or database contents; back up before
 replacing anything; do not touch other machines.
@@ -14,8 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.
 
 It downloads the binary from the rolling `native` release into `~/.local/bin/ortu`
 and, on Linux, adds a menu entry. Run it again to update, then restart Ortu.
-The release is filled by the manual `native build` workflow, so the command
-works only after that workflow has run once. Back up first (step 2 below), then
+The release is filled by the `native build` workflow. The macOS binary is not
+published yet. Back up first (step 2 below), then
 skip to step 3.
 
 ### Windows 10/11 (64-bit)
@@ -36,7 +36,7 @@ signed.
 
 
 ```sh
-git clone -b experiment/rune-popup https://github.com/rafaelameijeiras/ortu.git
+git clone https://github.com/rafaelameijeiras/ortu.git
 cd ortu/experiments/rune-popup
 cargo build --release        # about 4 minutes; produces target/release/ortu
 ```

@@ -5,7 +5,7 @@
 > For the original app, go to the upstream repository.
 >
 > See [what differs from upstream](#differences-from-upstream) and the
-> [native rewrite](#native-rewrite-branch-experimentrune-popup).
+> [native rewrite](#native-rewrite).
 
 <div align="center">
 
@@ -15,7 +15,7 @@
 
 **A fast, local-first, privacy-focused clipboard manager.**
 
-Native Rust UI ([Rune](https://github.com/anomalyco/rune)) on a shared core crate + SQLite. The previous Tauri + SvelteKit front end is still in the repository while the native one is finished.
+Native Rust UI ([Rune](https://github.com/anomalyco/rune)) on a shared core crate + SQLite. The previous Tauri + SvelteKit front end is still in the repository but is no longer the main build.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-blue.svg)](#supported-platforms)
@@ -36,10 +36,10 @@ It captures **text, images, and files**, auto-organizes clips into groups, masks
 
 > Local-first by design: no account, no telemetry, no cloud sync. Your clipboard stays on your device.
 
-## Native rewrite (branch `experiment/rune-popup`)
+## Native rewrite
 
 This fork is moving away from the original architecture. The upstream app is a
-Tauri shell around a SvelteKit web UI; this branch replaces the front end with a
+Tauri shell around a SvelteKit web UI; this fork replaces the front end with a
 **native [Rune](https://github.com/anomalyco/rune) UI** written in Rust, in the same repository.
 
 The Tauri build is a 15 MB binary plus a full browser engine: on Linux it loads
@@ -67,7 +67,7 @@ cost and startup time:
 Measured on 2026-12-09 on one x86-64 Linux machine (niri/Wayland, 2560×1600).
 Both builds are from this repository and read a fresh copy of the same 12 MB
 SQLite database. The Tauri build keeps the v2.2.4 SvelteKit front end unchanged
-(this branch only moves its backend into `ortu-core`). Memory is PSS summed over
+(the native work only moved its backend into `ortu-core`). Memory is PSS summed over
 the process tree (`/proc/*/smaps_rollup`), not RSS, so shared pages are counted
 once; the fresh-start tray-idle figures were re-sampled at 50 s, after transient
 image-loader processes had exited. CPU is from `/proc/*/stat` over 90 s; startup
@@ -75,7 +75,7 @@ is the median of five runs. The Tauri app creates its popup window on demand, wh
 launcher panel is created at startup, so its warm “open” figure is the median
 time the resident process takes to handle the request, not a new window.
 
-On macOS an earlier check of the same branch reported 66 MB hidden and 81 MB
+On macOS an earlier check of the same code reported 66 MB hidden and 81 MB
 with the popup open for the native app, against about 267 MB for the Tauri app;
 those figures were not re-measured for the table above.
 
@@ -101,8 +101,8 @@ and the native app use it, so the rules exist once and are tested once.
   to maximise.
 - Image thumbnails on file cards, an About line and, on macOS, a notice when
   the Accessibility permission is missing.
-- Settings and a help page, tray icon with pause and capture, Linux Wayland
-  (niri) and macOS support.
+- Settings and a help page, tray icon with pause and capture, on Linux Wayland
+  (niri), macOS and Windows.
 
 **Not ported yet:** the update notice, which waits for native release packages
 (it would otherwise compare against the Tauri releases).
@@ -112,7 +112,7 @@ Build and run it with:
 ```sh
 cd experiments/rune-popup
 cargo build --release
-./target/release/ortu-rune-popup
+./target/release/ortu
 ```
 
 Command line: `--show` (popup), `--main`, `--settings`, `--paste-next`,
@@ -211,33 +211,37 @@ See the full breakdown in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 | Platform | Status | Notes |
 |----------|--------|-------|
-| macOS    | ✅ | Needs Accessibility permission for direct paste |
-| Windows  | ✅ | Requires WebView2 runtime |
-| Linux    | ✅ | X11/Wayland via WebKitGTK |
+| Linux x86_64 | ✅ | Wayland (tested on niri); pasting needs `wtype` |
+| Windows 10/11 (64-bit) | ✅ | The binary is not signed, SmartScreen may warn |
+| macOS (Apple silicon) | ⏳ | Needs Accessibility permission for direct paste; the prebuilt binary is not published yet |
 
 ## Install
 
-**Native build (this branch):** `curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh` on Linux x86_64 and macOS Apple silicon; run it again to update. Details, backup and a build-from-source path are in **[docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md)**, written so you can hand it to a coding agent. On Windows (64-bit): `irm https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.ps1 | iex`.
+Linux x86_64 (and macOS Apple silicon, once its binary is published); run it again to update:
 
-The packages below are still the Tauri build.
+```sh
+curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh
+```
 
-Download the latest installer for your OS from the **[Releases page](https://github.com/rafaelameijeiras/ortu/releases/latest)**.
+Windows 10/11 (64-bit), in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.ps1 | iex
+```
+
+On Linux it installs `~/.local/bin/ortu` and lists any missing dependency. Details, backup and a build-from-source path are in **[docs/INSTALL_NATIVE.md](docs/INSTALL_NATIVE.md)**, written so you can hand it to a coding agent.
+
+Coming from CopyQ? See **[Migrating from CopyQ](docs/MIGRATING_FROM_COPYQ.md)**.
+
+### Legacy Tauri packages
+
+The previous Tauri build is still available from the **[Releases page](https://github.com/rafaelameijeiras/ortu/releases/latest)**. The two notes below apply to these packages.
 
 | Platform | Artifacts |
 |----------|-----------|
 | macOS    | `.dmg`, `.app` |
 | Windows  | `.msi`, `.exe` (NSIS) |
 | Linux    | `.AppImage`, `.deb` |
-
-### Linux (Arch, Fedora and others)
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/rafaelameijeiras/ortu/main/install.sh | sh
-```
-
-Installs `~/.local/bin/ortu` and lists any missing dependency. Run it again to update.
-
-Coming from CopyQ? See **[Migrating from CopyQ](docs/MIGRATING_FROM_COPYQ.md)**.
 
 ### macOS Gatekeeper note (unsigned builds)
 
@@ -302,6 +306,16 @@ window-rule {
 
 ## Build from source
 
+The native app needs only a stable [Rust toolchain](https://www.rust-lang.org/tools/install):
+
+```sh
+git clone https://github.com/rafaelameijeiras/ortu.git
+cd ortu/experiments/rune-popup
+cargo build --release   # produces target/release/ortu
+```
+
+The rest of this section is for the legacy Tauri build.
+
 ### Prerequisites
 
 - [Rust toolchain](https://www.rust-lang.org/tools/install) (stable)
@@ -315,7 +329,7 @@ window-rule {
 ### Run in development
 
 ```bash
-git clone https://github.com/abhijith-p-subash/ortu.git
+git clone https://github.com/rafaelameijeiras/ortu.git
 cd ortu
 npm install
 npm run tauri dev
@@ -347,9 +361,8 @@ More detail in **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** and **[docs/BUILD_
 
 ## Tech stack
 
-- **Frontend:** SvelteKit (SPA) + Tailwind CSS
-- **Backend:** Rust + Tauri v2
-- **Native UI (this branch):** Rust + Rune, on the shared `ortu-core` crate
+- **App:** Rust + [Rune](https://github.com/anomalyco/rune), on the shared `ortu-core` crate
+- **Legacy build:** SvelteKit (SPA) + Tailwind CSS on Tauri v2
 - **Storage:** SQLite (WAL) via `rusqlite`, with a content-addressed blob store for images
 
 ## Versioning
