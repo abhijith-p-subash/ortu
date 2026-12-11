@@ -59,6 +59,8 @@ pub enum Action {
     /// Choose a type filter, or drop it.
     Filter(&'static str),
     Delete,
+    /// Open the menu of the selected entry.
+    Menu,
     Confirm,
     Cancel,
     Pin,
@@ -142,6 +144,9 @@ pub fn action(ev: &KeyEvent, cx: Context) -> Option<Action> {
                 return Some(Action::Select(to));
             }
             match ev.key {
+                Key::Enter if mods.ctrl || mods.logo => Some(Action::Menu),
+                Key::ContextMenu => Some(Action::Menu),
+                Key::Function(10) if mods.shift => Some(Action::Menu),
                 Key::Enter => Some(Action::Activate),
                 Key::Escape if cx.in_group => Some(Action::LeaveGroup),
                 Key::Escape => Some(Action::Close),

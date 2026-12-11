@@ -9,7 +9,7 @@ use ortu_core::db::ClipboardDB;
 use rune::tok::{self, type_};
 use rune::{
     App, AppHandle, AppSpec, Color, Cx, El, Key, KeyEvent, MacWindowOptions, ScrollSpec, TextEdit, Tx, WindowOptions,
-    WindowSpec, col, el, row, text, text_input,
+    Shortcut, WindowSpec, col, el, row, text, text_input,
 };
 
 use crate::browse::{Action, Move};
@@ -32,6 +32,7 @@ const LINE: f32 = 40.0;
 pub struct Settings {
     db: Arc<ClipboardDB>,
     popup: AppHandle<Popup>,
+    me: AppHandle<Settings>,
     /// The Help part is in front.
     help: bool,
     /// How far down the part in front is scrolled.
@@ -41,6 +42,10 @@ pub struct Settings {
     custom: TextEdit,
     /// What became of the last change to the history retention.
     notice: Option<String>,
+    /// The shortcut waiting for its new keys.
+    capturing: Option<usize>,
+    /// Why the last one typed was not taken.
+    refused: Option<String>,
 }
 
 impl Settings {
@@ -75,6 +80,50 @@ impl Settings {
         self.popup.update(|popup, _| popup.apply_settings());
     }
 
+    /// Waits for the new keys of a shortcut. The ones in force are let go meanwhile, or the
+    /// system would act on them instead of handing them over.
+    fn capture(&mut self, n: usize) {
+        self.capturing = Some(n);
+        self.refused = None;
+        self.popup.update(|popup, _| popup.release_hotkeys());
+    }
+
+    fn keep_shortcuts(&mut self) {
+        if self.capturing.take().is_some() {
+            self.popup.update(|popup, _| {
+                popup.register_hotkeys();
+            });
+        }
+    }
+
+    /// Takes the keys typed for the waiting shortcut.
+    fn typed(&mut self, ev: &KeyEvent) {
+        let Some(n) = self.capturing else { return };
+        if ev.key == Key::Escape {
+            return self.keep_shortcuts();
+        }
+        let Some(keys) = typed_keys(ev) else { return };
+        let hotkey = &prefs::HOTKEYS[n];
+        let native = prefs::native_keys(&keys);
+        let Ok(wanted) = native.parse::<Shortcut>() else {
+            self.refused = Some(format!("{native} cannot be a shortcut"));
+            return;
+        };
+        let same = |other: &prefs::Hotkey| prefs::native_keys(&other.stored(&self.db)).parse::<Shortcut>().ok().as_ref() == Some(&wanted);
+        if prefs::HOTKEYS.iter().any(|other| other.key != hotkey.key && same(other)) {
+            self.refused = Some(format!("{native} is already used by another action"));
+            return;
+        }
+        self.capturing = None;
+        let (key, view) = (hotkey.key, self.me.clone());
+        self.popup.update(move |popup, _| {
+            let taken = popup.rebind(key, &keys);
+            view.update(move |s, _| {
+                s.refused = (!taken).then(|| format!("{native} is taken by another application"));
+            });
+        });
+    }
+
     pub fn show(&mut self, help: bool) {
         if self.help != help {
             self.help = help;
@@ -83,6 +132,10 @@ impl Settings {
     }
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.capturing.is_some() {
+            self.typed(ev);
+            return true;
+        }
         let body = if self.help { HELP_BODY } else { BODY };
         // The ends of the typed number, not of the page.
         if self.custom.focused && matches!(ev.key, Key::Home | Key::End) {
@@ -124,15 +177,18 @@ const NATIVE_TITLEBAR: rune::Chrome = rune::Chrome { full_size_content: false, .
 
 fn app(db: Arc<ClipboardDB>, popup: AppHandle<Popup>) -> App<Settings> {
     let spec = AppSpec::<Settings>::new(TITLE, SIZE, || unreachable!(), view);
-    App::new(spec)
+    let app = App::new(spec);
+    let me = app.handle();
+    app
         .chrome(NATIVE_TITLEBAR)
         .app_id(APP_ID)
         .tab_visits_controls(true)
         .on_key_capture(Settings::key)
+        .on_close(|s, _| s.keep_shortcuts())
         .init(move || {
             let max = prefs::retention_max(&db);
             let custom = TextEdit::new(if prefs::is_preset(max) { String::new() } else { max.to_string() });
-            Settings { db, popup, help: false, offset: Rc::default(), failed: false, custom, notice: None }
+            Settings { db, popup, me, help: false, offset: Rc::default(), failed: false, custom, notice: None, capturing: None, refused: None }
         })
 }
 
@@ -295,7 +351,23 @@ fn settings_part(s: &Settings, look: Appearance, p: &Palette) -> El {
         .child(heading("Appearance", p))
         .child(card(p).child(named("Theme", "System follows your OS appearance.", p)).child(themes))
         .child(card(p).child(named("Accent color", "Used for selections and labels.", p)).child(accents));
-    let mut popup = col().w_full().gap(8.0).child(heading("Popup", p)).child(switch(db, &prefs::PASTE_ON_SELECT, p));
+    let scale = prefs::popup_scale(db);
+    let mut scales = segments(p);
+    for (value, label) in prefs::POPUP_SCALES {
+        let on = value.parse::<f32>().is_ok_and(|percent| percent / 100.0 == scale);
+        let button = segment(format!("scale-{value}"), label, on, p);
+        scales = scales.child(button.on_press(move |s: &mut Settings| s.set(prefs::POPUP_SCALE, value)));
+    }
+    let size = col().w_full().padding(14.0).gap(10.0).radius(12.0).fill(p.surface).border(1.0, p.overlay.alpha(0.08))
+        .child(named("Size", "Text and icons of the popup, for high resolution screens.", p))
+        .child(row().child(scales));
+    let mut popup = col()
+        .w_full()
+        .gap(8.0)
+        .child(heading("Popup", p))
+        .child(switch(db, &prefs::PASTE_ON_SELECT, p))
+        .child(switch(db, &prefs::CENTER_POPUP, p))
+        .child(size);
     if cfg!(target_os = "linux") {
         let chosen = prefs::paste_shortcut(db);
         let mut chords = segments(p);
@@ -314,8 +386,82 @@ fn settings_part(s: &Settings, look: Appearance, p: &Palette) -> El {
     part.child(group("Groups").child(switch(db, &prefs::HIDE_GROUPED, p)))
         .child(appearance)
         .child(popup)
+        .child(shortcuts(s, p))
         .child(group("Privacy").child(switch(db, &prefs::AUTO_MASK, p)).child(switch(db, &prefs::SKIP_CONCEALED, p)))
         .child(history(s, p))
+}
+
+/// The global shortcuts, each with a button that takes the next keys pressed.
+fn shortcuts(s: &Settings, p: &Palette) -> El {
+    let mut part = col().w_full().gap(8.0);
+    // On Linux the compositor binds them.
+    if cfg!(target_os = "linux") {
+        return part;
+    }
+    part = part.child(heading("Global shortcuts", p));
+    for (n, hotkey) in prefs::HOTKEYS.iter().enumerate() {
+        let waiting = s.capturing == Some(n);
+        let keys = prefs::native_keys(&hotkey.stored(&s.db));
+        let shown = if waiting { "Press the keys\u{2026}".to_owned() } else { keys };
+        let (ink, fill) = if waiting { (p.on_accent, p.accent) } else { (p.fg.alpha(0.85), p.overlay.alpha(0.08)) };
+        let button = row()
+            .key(hotkey.key)
+            .h(28.0)
+            .px(12.0)
+            .radius(8.0)
+            .center()
+            .fill(fill)
+            .focusable(true)
+            .label(hotkey.title)
+            .child(text(shown).font(tok::TextStyle::new(12.0, 600.0)).color(ink))
+            .on_press(move |s: &mut Settings| s.capture(n));
+        let about = format!("Default: {}", hotkey.default_keys());
+        part = part.child(card(p).child(named(hotkey.title, &about, p)).child(button));
+    }
+    if let Some(error) = &s.refused {
+        part = part.child(words(error.clone(), 12.0, 600.0, p.accent));
+    }
+    part.child(words("Click one and press the new keys. Esc keeps the old ones.", 11.0, 400.0, p.fg.alpha(0.5)))
+}
+
+/// A key press as the app stores a shortcut; none while only modifiers are held or when it
+/// would take a plain letter from every application.
+pub(crate) fn typed_keys(ev: &KeyEvent) -> Option<String> {
+    let main = match &ev.key {
+        Key::Command(c) => c.to_ascii_uppercase().to_string(),
+        Key::Text(t) if t == " " => "Space".to_owned(),
+        Key::Text(t) if t.chars().count() == 1 => t.to_uppercase(),
+        Key::Function(n) => format!("F{n}"),
+        Key::Enter => "Enter".to_owned(),
+        Key::Insert => "Insert".to_owned(),
+        Key::Delete => "Delete".to_owned(),
+        Key::Home => "Home".to_owned(),
+        Key::End => "End".to_owned(),
+        Key::PageUp => "PageUp".to_owned(),
+        Key::PageDown => "PageDown".to_owned(),
+        Key::Up => "Up".to_owned(),
+        Key::Down => "Down".to_owned(),
+        Key::Left => "Left".to_owned(),
+        Key::Right => "Right".to_owned(),
+        _ => return None,
+    };
+    let mods = ev.mods;
+    let mac = cfg!(target_os = "macos");
+    let held = [
+        (if mac { mods.cmd } else { mods.ctrl || mods.cmd }, "CommandOrControl"),
+        (mac && mods.ctrl, "Control"),
+        (!mac && mods.logo, "Super"),
+        (mods.alt, "Alt"),
+    ];
+    let mut keys: Vec<&str> = held.into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
+    if keys.is_empty() && !matches!(ev.key, Key::Function(_)) {
+        return None;
+    }
+    if mods.shift {
+        keys.push("Shift");
+    }
+    keys.push(&main);
+    Some(keys.join("+"))
 }
 
 fn help_part(p: &Palette) -> El {
@@ -425,6 +571,38 @@ mod tests {
 
     fn texts(rt: &Runtime<Settings>) -> Vec<String> {
         rt.elements().into_iter().filter_map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn a_shortcut_takes_the_next_keys_and_refuses_one_already_used() {
+        // Linux leaves global shortcuts to the compositor.
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        let mut w = Windows::open("shortcuts", |_| {});
+        let held = Mods { cmd: true, ctrl: true, alt: true, ..Mods::default() };
+        w.click("shortcut_open_popup");
+        press(&mut w.settings, Key::Command('k'), held);
+        w.popup.frame(1.0 / 60.0);
+        assert_eq!(w.stored("shortcut_open_popup").as_deref(), Some("CommandOrControl+Alt+K"));
+        // A bare letter would be taken from every application.
+        w.click("shortcut_paste_stack");
+        press(&mut w.settings, Key::Text("a".into()), Mods::default());
+        assert_eq!(w.settings.state.capturing, Some(1));
+        press(&mut w.settings, Key::Command('k'), held);
+        assert!(w.settings.state.refused.is_some());
+        press(&mut w.settings, Key::Escape, Mods::default());
+        assert_eq!((w.settings.state.capturing, w.stored("shortcut_paste_stack")), (None, None));
+        w.close();
+    }
+
+    #[test]
+    fn the_popup_scale_is_saved_and_read_back() {
+        let mut w = Windows::open("scale", |_| {});
+        assert_eq!(prefs::popup_scale(&w.db), 1.0);
+        w.click("scale-150");
+        assert_eq!((w.stored("popup_scale").as_deref(), prefs::popup_scale(&w.db)), (Some("150"), 1.5));
+        w.close();
     }
 
     #[test]

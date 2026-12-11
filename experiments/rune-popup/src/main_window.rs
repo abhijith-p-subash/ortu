@@ -19,6 +19,7 @@ use rune::{
     ScrollSpec, SurfaceFit, TextEdit, Tx, Waker, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
 
+use crate::context_menu::{self, Menu, Menus, Pick};
 use crate::browse::{self, Action, Choice, Context, Listing, Mode};
 use crate::editor::{self, Editor, Edits, Stored};
 use crate::entry::{Entry, Preview};
@@ -122,6 +123,8 @@ pub struct Main {
     revealed: Option<(Stored, String)>,
     /// The "more" menu of the top bar.
     menu: bool,
+    /// The open menu of an entry.
+    entry_menu: Option<Menu>,
     snippets: Option<Snippets>,
     /// The "Export Data" or "Import Data" dialog.
     transfer: Option<Transfer>,
@@ -344,8 +347,10 @@ impl Main {
         self.editor = Some(Editor::add(group.map_or("", String::as_str)));
     }
 
-    fn edit_entry(&mut self, id: i64) {
-        let Some(entry) = self.list.entries.iter().find(|e| e.id == id) else { return };
+    /// Also asked by the popup, for an entry that may not be on screen here.
+    pub fn edit_entry(&mut self, id: i64) {
+        let item = self.db.get_items_by_ids(&[id]).ok().and_then(|mut items| items.pop());
+        let Some(entry) = item.map(Entry::from) else { return };
         if entry.preview == Preview::Sealed {
             return self.notify("Unmask this item before editing");
         }
@@ -604,6 +609,11 @@ impl Main {
         self.notify("Added to paste stack");
     }
 
+    fn open_menu(&mut self, menu: Menu) {
+        self.entry_menu = Some(menu);
+        self.query.focused = false;
+    }
+
     fn open_preview(&mut self) {
         let Some(entry) = self.list.entries.get(self.picked) else { return };
         self.preview = Some(Shown::new(entry, &self.db, self.cache.as_ref()));
@@ -627,6 +637,10 @@ impl Main {
     }
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.entry_menu.is_some() {
+            context_menu::key(self, ev, tx);
+            return true;
+        }
         // Nothing acts behind the backup and restore dialogs.
         if self.transfer.is_some() {
             if ev.key != Key::Escape {
@@ -717,6 +731,12 @@ impl Main {
             Action::Zoom(factor) => preview::zoom_by(self, factor),
             Action::ZoomFit => preview::zoom_fit(self),
             Action::Delete => self.delete(),
+            Action::Menu => {
+                if let Some(id) = self.selected() {
+                    self.scroll_to_picked(tx);
+                    self.open_menu(Menu::at_card(id));
+                }
+            }
             Action::Confirm => self.confirm(),
             Action::Cancel => self.cancel(),
             Action::ManageGroups => self.toggle_groups(),
@@ -811,6 +831,45 @@ impl Picks for Main {
                     picker.error = Some(e);
                 }
             }
+        }
+    }
+}
+
+impl Menus for Main {
+    const PASTES: bool = false;
+
+    fn menu(&mut self) -> &mut Option<Menu> {
+        &mut self.entry_menu
+    }
+
+    fn menu_entry(&self) -> Option<&Entry> {
+        let id = self.entry_menu.as_ref()?.id;
+        self.list.entries.iter().find(|e| e.id == id)
+    }
+
+    fn close_menu(&mut self) {
+        self.entry_menu = None;
+        self.query.focused = true;
+    }
+
+    fn run(&mut self, pick: Pick, id: i64, _: &mut Tx) {
+        match pick {
+            Pick::Use | Pick::Copy => self.copy_id(id),
+            Pick::As(transform, label) => {
+                self.copying = Stored::read(&self.db, id);
+                self.copy_as(transform, label);
+            }
+            Pick::Preview => self.open_preview(),
+            Pick::Pin => self.pin(),
+            Pick::Stack => self.queue(),
+            Pick::File => self.open_picker(),
+            Pick::Edit => self.edit_entry(id),
+            Pick::Mask => {
+                let sealed = self.list.entries.iter().any(|e| e.id == id && e.preview == Preview::Sealed);
+                self.set_sensitive(id, !sealed);
+            }
+            Pick::Delete => self.delete(),
+            Pick::CopyAs | Pick::Back => {}
         }
     }
 }
@@ -1208,9 +1267,9 @@ fn card(s: &Main, n: usize) -> El {
             s.select(n);
             s.open_picker();
         }))
-        .child(button("delete", &icons::DELETE, "Delete", faint).on_press_tx(move |s: &mut Main, _| {
+        .child(button("dots", &icons::MORE, "More actions", faint).on_press_tx(move |s: &mut Main, _| {
             s.select(n);
-            s.delete();
+            s.open_menu(Menu::at_card(id));
         }));
     let mut body = col().grow(1.0).min_w(0.0).gap(4.0).child(content(s, n, &p));
     let long = matches!(&entry.preview, Preview::Text(t) if !entry.files && (t.lines().count() > 3 || t.len() > 250));
@@ -1279,9 +1338,9 @@ fn card(s: &Main, n: usize) -> El {
             true => s.select(n),
             false => s.copy(n),
         })
-        .on_secondary_press(move |s: &mut Main, _, _| {
+        .on_secondary_press(move |s: &mut Main, at, _| {
             s.select(n);
-            s.open_preview();
+            s.open_menu(Menu::at_pointer(id, at));
         });
     // The mark on the left edge.
     if on || pinned {
@@ -1852,6 +1911,10 @@ fn view(s: &Main, cx: &mut Cx<Main>) -> El {
     if s.copying.is_some() {
         root = root.child(editor::copy_as_view::<Main>(s.palette()));
     }
+    if let Some((menu, entry)) = s.entry_menu.as_ref().zip(s.menu_entry()) {
+        let [outside, panel] = context_menu::view::<Main>(menu, entry, s.palette(), s.size.get());
+        root = root.child(outside).child(panel);
+    }
     if let Some(open) = &s.snippets {
         root = root.child(snippets::view::<Main>(open, s.palette()));
         if let Some(filling) = &open.filling {
@@ -1926,6 +1989,7 @@ fn app(
                 copying: None,
                 revealed: None,
                 menu: false,
+                entry_menu: None,
                 snippets: None,
                 transfer: None,
             };
@@ -2877,9 +2941,24 @@ mod tests {
         assert!(w.shows("Delete this pinned entry?"));
         w.click("confirm-cancel");
         assert_eq!(w.ids(), [alpha]);
-        w.click(&format!("delete-{alpha}"));
+        w.click(&format!("dots-{alpha}"));
+        w.click("menu-delete");
         w.plain(Key::Enter);
         assert!(w.ids().is_empty() && w.copied.borrow().is_empty());
+        w.close();
+    }
+
+    #[test]
+    fn the_entry_menu_copies_as_and_edits() {
+        let mut w = Windows::open("entry-menu", two);
+        let alpha = w.id("alpha");
+        w.click(&format!("dots-{alpha}"));
+        w.click("menu-copyas");
+        w.click("menu-as-uppercase");
+        assert_eq!(*w.written.borrow(), [("ALPHA".to_owned(), false)]);
+        w.click(&format!("dots-{alpha}"));
+        w.click("menu-edit");
+        assert!(w.main.state.editor.is_some() && w.main.state.entry_menu.is_none());
         w.close();
     }
 

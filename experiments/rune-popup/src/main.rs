@@ -14,6 +14,7 @@
 
 mod browse;
 mod capture;
+mod context_menu;
 mod editor;
 mod entry;
 mod help;
@@ -45,13 +46,15 @@ use ortu_core::db::ClipboardDB;
 use ortu_core::{boot, crypto, paste};
 use rune::tok::{self, type_};
 use rune::Tray;
-use rune::{MacWindowOptions, QuitResponse};
+use rune::{MacWindowOptions, QuitResponse, Shortcut, ShortcutError, ShortcutId};
 use rune::{
-    App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Icon, Image, ImageCache, KeyEvent, ScrollSpec, SurfaceFit,
+    App, AppHandle, AppSpec, Color, Cx, El, GrowthSpec, Icon, Image, ImageCache, KeyEvent, Mods, ScrollSpec, SurfaceFit,
     TextEdit, Tx, Waker, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
 
 use browse::{Action, Choice, Context, Listing, Mode, Move, Request};
+use context_menu::{Menu, Menus, Pick};
+use entry::{Entry, Preview};
 use main_window::Main;
 use palette::{Palette, palette};
 use picker::{Picker, Picks};
@@ -115,7 +118,17 @@ struct Popup {
     size: Cell<(f32, f32)>,
     /// Entry waiting for the deletion to be confirmed, and the question.
     deleting: Option<(i64, &'static str)>,
+    /// The open menu of an entry.
+    menu: Option<Menu>,
+    /// The global shortcuts in force.
+    hotkeys: Vec<ShortcutId>,
+    /// How large the popup draws.
+    scale: f32,
+    /// The scale the window was last sized for.
+    sized: f32,
     me: AppHandle<Popup>,
+    /// Whether the popup is on screen; the system cannot tell on desktop.
+    shown: bool,
 }
 
 impl Popup {
@@ -126,7 +139,84 @@ impl Popup {
     /// Takes up what the settings window changed.
     fn apply_settings(&mut self) {
         self.appearance = Appearance::load(&self.db);
+        let scale = prefs::popup_scale(&self.db);
+        if scale != self.scale {
+            // Put the window at its size for the new scale the next time it opens.
+            self.scale = scale;
+        }
         self.reread();
+    }
+
+    /// Registers the global shortcuts anew and answers with those the system refused. On Linux
+    /// the compositor binds the keys.
+    fn register_hotkeys(&mut self) -> Vec<&'static str> {
+        self.release_hotkeys();
+        let mut refused = Vec::new();
+        if cfg!(target_os = "linux") {
+            return refused;
+        }
+        let actions: [fn(&mut Popup, &mut Tx); 3] =
+            [|s, tx| if s.shown { dismiss(tx) } else { s.open(tx) }, |s, _| s.paste_next(), |s, _| s.copy_to_stack()];
+        for (hotkey, action) in prefs::HOTKEYS.iter().zip(actions) {
+            let keys = prefs::native_keys(&hotkey.stored(&self.db));
+            let done = keys.parse::<Shortcut>().and_then(|keys| self.me.register_shortcut(keys, action));
+            match done {
+                Ok(id) => self.hotkeys.push(id),
+                // Nothing is running in a headless run: there is no system to refuse it.
+                Err(ShortcutError::NotRunning) => {}
+                Err(e) => {
+                    eprintln!("cannot register {keys}: {e}");
+                    refused.push(hotkey.key);
+                }
+            }
+        }
+        refused
+    }
+
+    /// Whether a key press is the shortcut that opens the popup.
+    fn is_open_shortcut(&self, ev: &KeyEvent) -> bool {
+        // The window can miss a modifier held while it opened, so the system is asked too.
+        let held = os_mods();
+        let mods = Mods {
+            shift: ev.mods.shift || held.shift,
+            ctrl: ev.mods.ctrl || held.ctrl,
+            cmd: ev.mods.cmd || held.cmd,
+            alt: ev.mods.alt || held.alt,
+            logo: ev.mods.logo || held.logo,
+        };
+        let Some(typed) = settings::typed_keys(&KeyEvent { key: ev.key.clone(), mods }) else { return false };
+        let wanted = prefs::native_keys(&prefs::HOTKEYS[0].stored(&self.db));
+        matches!(
+            (prefs::native_keys(&typed).parse::<Shortcut>(), wanted.parse::<Shortcut>()),
+            (Ok(a), Ok(b)) if a == b
+        )
+    }
+
+    /// Lets go of the global shortcuts, so that a new one can be typed.
+    fn release_hotkeys(&mut self) {
+        for id in self.hotkeys.drain(..) {
+            if let Err(e) = self.me.unregister_shortcut(id) {
+                eprintln!("cannot release a shortcut: {e}");
+            }
+        }
+    }
+
+    /// Saves a shortcut and puts it in force; one the system refuses is not kept.
+    fn rebind(&mut self, key: &'static str, keys: &str) -> bool {
+        let before = prefs::value(&self.db, key).unwrap_or_default();
+        if let Err(e) = self.db.set_setting(key, keys) {
+            eprintln!("cannot save the shortcut: {e}");
+            self.register_hotkeys();
+            return false;
+        }
+        if !self.register_hotkeys().contains(&key) {
+            return true;
+        }
+        if let Err(e) = self.db.set_setting(key, &before) {
+            eprintln!("cannot restore the shortcut: {e}");
+        }
+        self.register_hotkeys();
+        false
     }
 
     /// Reads the list again after entries may have been deleted under an open popup: the
@@ -152,6 +242,9 @@ impl Popup {
         if self.deleting.is_some_and(|(id, _)| gone(id)) {
             self.deleting = None;
         }
+        if self.menu.as_ref().is_some_and(|m| gone(m.id)) {
+            self.menu = None;
+        }
         self.tell_main();
     }
 
@@ -162,6 +255,7 @@ impl Popup {
         self.close_preview();
         self.close_picker();
         self.deleting = None;
+        self.menu = None;
         self.reread();
     }
 
@@ -241,7 +335,9 @@ impl Popup {
         self.preview = None;
         self.deleting = None;
         self.picker = None;
+        self.menu = None;
         self.appearance = Appearance::load(&self.db);
+        self.scale = prefs::popup_scale(&self.db);
         self.search();
     }
 
@@ -395,12 +491,12 @@ impl Popup {
         // Kept before growing, to come back to it.
         self.remember_size();
         let to = browse::toggled_size(self.size.get(), LARGE, saved_size(&self.db));
-        tx.resize_window_instant(to);
+        tx.resize_window_instant((to.0 * self.scale, to.1 * self.scale));
         self.size.set(to);
     }
 
     fn reset_size(&mut self, tx: &mut Tx) {
-        tx.resize_window_instant(SIZE);
+        tx.resize_window_instant((SIZE.0 * self.scale, SIZE.1 * self.scale));
         // Saved now as well: the compositor may keep the window as it is.
         self.size.set(SIZE);
         self.remember_size();
@@ -429,6 +525,16 @@ impl Popup {
     }
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // The system does not send the shortcut that opens the popup while it has the focus:
+        // typing it again closes the popup.
+        if self.is_open_shortcut(ev) {
+            dismiss(tx);
+            return true;
+        }
+        if self.menu.is_some() {
+            context_menu::key(self, ev, tx);
+            return true;
+        }
         let (from, to) = self.query.range();
         let cx = Context {
             mode: if self.picker.is_some() {
@@ -489,6 +595,12 @@ impl Popup {
                 }
             }
             Action::Delete => self.delete(tx),
+            Action::Menu => {
+                if let Some(id) = self.selected() {
+                    self.reveal(tx);
+                    self.open_menu(Menu::at_card(id));
+                }
+            }
             Action::Confirm => {
                 if let Some((id, _)) = self.deleting.take() {
                     self.remove(id, tx);
@@ -605,6 +717,11 @@ impl Popup {
         self.tell_main();
     }
 
+    fn open_menu(&mut self, menu: Menu) {
+        self.menu = Some(menu);
+        self.query.focused = false;
+    }
+
     fn open_preview(&mut self) {
         let Some(entry) = self.list.entry(self.picked) else { return };
         self.preview = Some(Shown::new(entry, &self.db, self.cache.as_ref()));
@@ -620,8 +737,35 @@ impl Popup {
 
     fn open(&mut self, tx: &mut Tx) {
         self.restart(tx);
+        self.shown = true;
         self.me.open();
+        // Only a new scale resizes it: the window keeps the size it was left at.
+        if self.sized != self.scale {
+            let (width, height) = saved_size(&self.db);
+            tx.resize_window_instant((width * self.scale, height * self.scale));
+            self.sized = self.scale;
+        }
+        if prefs::CENTER_POPUP.on(&self.db) {
+            tx.center_window();
+        }
     }
+}
+
+/// The modifiers the system says are held now.
+#[cfg(windows)]
+fn os_mods() -> Mods {
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    // SAFETY: a read-only query of the keyboard state.
+    let down = |vk: i32| unsafe { GetAsyncKeyState(vk) } < 0;
+    let ctrl = down(0x11);
+    Mods { shift: down(0x10), ctrl, cmd: ctrl, alt: down(0x12), logo: down(0x5B) || down(0x5C) }
+}
+
+#[cfg(not(windows))]
+fn os_mods() -> Mods {
+    Mods::default()
 }
 
 /// Whether keystrokes may be sent to other applications; says how to allow it when not.
@@ -696,9 +840,10 @@ fn list_row(s: &Popup, n: usize) -> El {
             if let Some(Some(img)) = s.thumbs.get(index) {
                 card = card.child(el().size(68.0, 44.0).pixels_fit(img.pixels(), SurfaceFit::Fit));
             }
-            card = card.on_secondary_press(move |s: &mut Popup, _, _| {
+            let id = entry.id;
+            card = card.on_secondary_press(move |s: &mut Popup, at, _| {
                 s.picked = n;
-                s.open_preview();
+                s.open_menu(Menu::at_pointer(id, at));
             });
             // The selected card shows more of the content.
             let content = if on {
@@ -753,9 +898,9 @@ fn list_row(s: &Popup, n: usize) -> El {
                     s.picked = n;
                     s.open_picker(id);
                 }))
-                .child(plain("delete", &icons::DELETE, "Delete").on_press_tx(move |s: &mut Popup, tx| {
+                .child(plain("dots", &icons::MORE, "More actions").on_press_tx(move |s: &mut Popup, _| {
                     s.picked = n;
-                    s.delete(tx);
+                    s.open_menu(Menu::at_card(id));
                 }));
         }
     }
@@ -798,6 +943,7 @@ fn footer(s: &Popup) -> El {
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     s.dark.set(s.appearance.theme.dark(cx.system_dark()));
+    cx.zoom(s.scale);
     s.size.set(cx.window_size());
     let p = s.palette();
     // Instead of the system's accent.
@@ -819,7 +965,8 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             s.search();
             tx.scroll_to_y("list", 0.0);
         });
-    let mut header = row().h(HEADER).px(14.0).gap(10.0).center_y();
+    // The top bar drags the window, which has no title bar.
+    let mut header = row().key("header").h(HEADER).px(14.0).gap(10.0).center_y().window_drag();
     // The open group takes the place of the search icon.
     header = match &s.group {
         Some(group) => header
@@ -925,7 +1072,73 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     if let Some(picker) = &s.picker {
         root = root.child(picker::view::<Popup>(picker, &s.list, s.palette()));
     }
+    if let Some((menu, entry)) = s.menu.as_ref().zip(s.menu_entry()) {
+        let [outside, panel] = context_menu::view::<Popup>(menu, entry, s.palette(), s.size.get());
+        root = root.child(outside).child(panel);
+    }
     root
+}
+
+impl Menus for Popup {
+    const PASTES: bool = true;
+
+    fn menu(&mut self) -> &mut Option<Menu> {
+        &mut self.menu
+    }
+
+    fn menu_entry(&self) -> Option<&Entry> {
+        let id = self.menu.as_ref()?.id;
+        self.list.entries.iter().find(|e| e.id == id)
+    }
+
+    fn close_menu(&mut self) {
+        self.menu = None;
+        self.query.focused = true;
+    }
+
+    fn run(&mut self, pick: Pick, id: i64, tx: &mut Tx) {
+        match pick {
+            Pick::Use => self.use_entry(id, tx),
+            Pick::Copy => {
+                if self.copy(id) {
+                    dismiss(tx);
+                }
+            }
+            Pick::As(transform, _) => {
+                let key = || crypto::get_or_create_key(&self.data_dir);
+                let done = paste::transformed_item(&self.db, id, transform, key)
+                    .and_then(|(out, secret)| paste::put_text_on_clipboard(out, secret));
+                match done {
+                    Ok(()) => dismiss(tx),
+                    Err(e) => eprintln!("cannot copy the entry: {e}"),
+                }
+            }
+            Pick::Preview => self.open_preview(),
+            Pick::Pin => self.pin(tx),
+            Pick::Stack => self.push_stack(id),
+            Pick::File => self.open_picker(id),
+            // The editor lives in the main window.
+            Pick::Edit => {
+                self.open_main();
+                if let Some(main) = &self.main_view {
+                    main.update(move |m, _| m.edit_entry(id));
+                }
+                tx.close_window();
+            }
+            Pick::Mask => {
+                let sealed = self.list.entries.iter().any(|e| e.id == id && e.preview == Preview::Sealed);
+                let dir = &self.data_dir;
+                if let Err(e) = self.db.set_item_sensitive(id, !sealed, || crypto::get_or_create_key(dir)) {
+                    eprintln!("cannot mask the entry: {e}");
+                }
+                self.reload();
+                self.reveal(tx);
+                self.tell_main();
+            }
+            Pick::Delete => self.delete(tx),
+            Pick::CopyAs | Pick::Back => {}
+        }
+    }
 }
 
 impl Previews for Popup {
@@ -1100,7 +1313,9 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
     if let Err(e) = db.seal_secure_groups(|| crypto::get_or_create_key(&data_dir)) {
         eprintln!("cannot encrypt secure groups: {e}");
     }
-    let size = saved_size(&db);
+    let scale = prefs::popup_scale(&db);
+    let saved = saved_size(&db);
+    let size = (saved.0 * scale, saved.1 * scale);
     let spec = AppSpec::<Popup> { setup, ..AppSpec::new("Ortu Rune popup", size, || unreachable!(), view) };
     let app = App::new(spec).app_id("ortu-rune-popup").keep_running();
     let me = app.handle();
@@ -1129,13 +1344,23 @@ fn popup_app(data_dir: PathBuf, db: Arc<ClipboardDB>, setup: Option<fn(&mut Popu
             picked: 0,
             preview: None,
             deleting: None,
+            menu: None,
+            hotkeys: Vec::new(),
+            scale,
+            sized: scale,
             picker: None,
             stack: Vec::new(),
-            size: Cell::new(size),
+            size: Cell::new(saved),
             me,
+            shown: false,
         })
-        .on_close(|s, _| s.remember_size())
-        .on_focus(|_, focused, tx| {
+        .on_close(|s, _| {
+            s.shown = false;
+            s.remember_size()
+        })
+        .on_focus(|s, focused, tx| {
+            // The popup closes when it loses the focus, so it is on screen while it has it.
+            s.shown = focused;
             if !focused {
                 tx.close_window();
             }
@@ -1174,6 +1399,15 @@ fn main() {
         let setup: fn(&mut Popup, Waker) = |s, waker| {
             s.cache = Some(ImageCache::new(waker));
             s.refresh();
+            s.register_hotkeys();
+            // Keys bound while the app starts do not fire; bind them again once it runs.
+            let me = s.me.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                me.update(|s, _| {
+                    s.register_hotkeys();
+                });
+            });
             ortu_core::clipboard::start_listener(s.capture_host());
             s.tray = tray::start(s.me.clone(), s.paused.load(Ordering::Relaxed));
             listen(s.me.clone());
@@ -1186,19 +1420,6 @@ fn main() {
                 QuitResponse::Quit
             })
             .on_quit(|_, _| eprintln!("quit"));
-        // On Linux the compositor binds the key and runs `--show`.
-        #[cfg(target_os = "macos")]
-        let app = app
-            .global_shortcut("cmd+ctrl+v", |s, tx| s.open(tx))
-            // Not the installed app's keys.
-            .global_shortcut("cmd+ctrl+b", |s, _| s.paste_next())
-            .global_shortcut("cmd+ctrl+c", |s, _| s.copy_to_stack());
-        // The Tauri app's defaults.
-        #[cfg(windows)]
-        let app = app
-            .global_shortcut("alt+v", |s, tx| s.open(tx))
-            .global_shortcut("alt+shift+v", |s, _| s.paste_next())
-            .global_shortcut("ctrl+shift+c", |s, _| s.copy_to_stack());
         // niri floats it with a window rule on the app id.
         let window = WindowOptions { borderless: true, min_size: Some(browse::MIN_SIZE), visible: !hidden, ..Default::default() };
         // On macOS the panel starts hidden and opens on the active Space,
@@ -1329,6 +1550,35 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_menu_opens_from_the_keyboard_and_keeps_every_key() {
+        let (dir, db, mut rt) = start("menu", |db| {
+            db.insert_item("alpha".into(), None).unwrap();
+        });
+        let enter = Mods { cmd: true, ctrl: true, ..Mods::default() };
+        press(&mut rt, Key::Enter, enter);
+        assert!(rt.find("menu").is_some() && rt.find("menu-copyas").is_some());
+        // Typing does not reach the search field behind it.
+        typed(&mut rt, "zz");
+        assert!(rt.state.query.text.is_empty());
+        rt.click("menu-copyas");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("menu-as-uppercase").is_some());
+        // Escape goes back to the actions, then closes.
+        plain(&mut rt, Key::Escape);
+        assert!(rt.find("menu-copyas").is_some());
+        plain(&mut rt, Key::Escape);
+        assert!(rt.state.menu.is_none());
+        // Shift+F10 and the Menu key open it too; End and Enter pick the last row, Delete.
+        press(&mut rt, Key::Function(10), Mods { shift: true, ..Mods::default() });
+        plain(&mut rt, Key::Escape);
+        plain(&mut rt, Key::ContextMenu);
+        plain(&mut rt, Key::End);
+        plain(&mut rt, Key::Enter);
+        assert_eq!((rt.state.menu.is_none(), rt.state.list.len()), (true, 0));
+        finish(dir, db, rt);
+    }
+
+    #[test]
     fn card_buttons_and_type_filters_work_with_the_mouse() {
         let dir = std::env::temp_dir().join(format!("ortu-rune-popup-cards-{}", std::process::id()));
         let db = Arc::new(ClipboardDB::open(Some(&dir)).unwrap());
@@ -1345,10 +1595,12 @@ mod tests {
         // Pinning the second card must not use it.
         click(&mut rt, &format!("pin-{alpha}"));
         assert_eq!(rt.state.list.entry(0).map(|e| (e.id, e.pinned)), Some((alpha, true)));
-        click(&mut rt, &format!("delete-{beta}"));
+        click(&mut rt, &format!("dots-{beta}"));
+        click(&mut rt, "menu-delete");
         assert_eq!((rt.state.list.len(), db.get_history(None).unwrap().len()), (1, 1));
         // A pinned entry still asks first.
-        click(&mut rt, &format!("delete-{alpha}"));
+        click(&mut rt, &format!("dots-{alpha}"));
+        click(&mut rt, "menu-delete");
         assert_eq!(rt.state.deleting, Some((alpha, "Delete this pinned entry?")));
         plain(&mut rt, Key::Escape);
 

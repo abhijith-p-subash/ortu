@@ -75,6 +75,58 @@ pub const SKIP_CONCEALED: Toggle = Toggle {
     description: "Don't record copies that the source app marks as confidential or temporary, e.g. passwords from 1Password, Bitwarden or KeePassXC.",
 };
 
+/// How large the popup draws, in percent.
+pub const POPUP_SCALE: &str = "popup_scale";
+pub const POPUP_SCALES: [(&str, &str); 5] =
+    [("100", "100%"), ("125", "125%"), ("150", "150%"), ("175", "175%"), ("200", "200%")];
+
+/// The chosen scale as a factor; unset or unknown is 1.
+pub fn popup_scale(db: &ClipboardDB) -> f32 {
+    let stored = value(db, POPUP_SCALE);
+    let known = POPUP_SCALES.iter().find(|(percent, _)| stored.as_deref() == Some(percent));
+    known.and_then(|(percent, _)| percent.parse::<f32>().ok()).map_or(1.0, |percent| percent / 100.0)
+}
+
+/// Read by the popup each time it opens.
+pub const CENTER_POPUP: Toggle = Toggle {
+    key: "center_popup",
+    default: true,
+    title: "Center on open",
+    description: "Open the popup in the middle of the screen. It can be dragged by its top bar.",
+};
+
+/// A shortcut that works from any application. The keys and values are the Tauri app's.
+pub struct Hotkey {
+    pub key: &'static str,
+    pub title: &'static str,
+    windows: &'static str,
+    mac: &'static str,
+}
+
+pub const HOTKEYS: [Hotkey; 3] = [
+    Hotkey { key: "shortcut_open_popup", title: "Open the popup", windows: "Alt+V", mac: "Cmd+Ctrl+V" },
+    Hotkey { key: "shortcut_paste_stack", title: "Paste next from the stack", windows: "Alt+Shift+V", mac: "Cmd+Ctrl+B" },
+    Hotkey { key: "shortcut_copy_stack", title: "Copy the selection to the stack", windows: "Ctrl+Shift+C", mac: "Cmd+Ctrl+C" },
+];
+
+impl Hotkey {
+    pub fn default_keys(&self) -> &'static str {
+        if cfg!(target_os = "macos") { self.mac } else { self.windows }
+    }
+
+    /// As stored: the user's, else the default.
+    pub fn stored(&self, db: &ClipboardDB) -> String {
+        let stored = value(db, self.key).map(|keys| keys.trim().to_owned()).filter(|keys| !keys.is_empty());
+        stored.unwrap_or_else(|| self.default_keys().to_owned())
+    }
+}
+
+/// The primary modifier of a stored shortcut, as this system names it.
+pub fn native_keys(stored: &str) -> String {
+    let primary = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+    stored.replace("CommandOrControl", primary).replace("CmdOrCtrl", primary)
+}
+
 /// Values and labels of the keys sent to paste text on Linux; the first is the default.
 pub const PASTE_SHORTCUTS: [(&str, &str); 2] = [("shift-insert", "Shift+Insert"), ("ctrl-v", "Ctrl+V")];
 
