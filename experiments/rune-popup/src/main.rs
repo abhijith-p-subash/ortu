@@ -277,6 +277,8 @@ impl Popup {
                 let (spec, view) = settings::window(self.db.clone(), self.me.clone());
                 let window = rune::open_window(spec);
                 window.open();
+                // A new window starts in the middle of the screen.
+                view.update(|_, tx| tx.center_window());
                 self.settings = Some(window);
                 self.settings_view = Some(view);
             }
@@ -309,6 +311,7 @@ impl Popup {
                 );
                 let window = rune::open_window(spec);
                 window.open();
+                view.update(|_, tx| tx.center_window());
                 self.main = Some(window);
                 self.main_view = Some(view);
             }
