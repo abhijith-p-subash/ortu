@@ -12,6 +12,7 @@ manager built with Tauri (Rust) and SvelteKit.
 | [Configuration](CONFIGURATION.md) | Settings, retention modes, storage locations |
 | [Migrating from CopyQ](MIGRATING_FROM_COPYQ.md) | Export your CopyQ items and import them into Ortu |
 | [Shortcuts](SHORTCUTS.md) | All keyboard shortcuts (global & in-app) |
+| [Native app changes](NATIVE_CHANGES.md) | What this fork adds to the native app, and on which platforms |
 | [Development](DEVELOPMENT.md) | Getting set up, project structure, conventions |
 | [Build & Release](BUILD_AND_RELEASE.md) | Building installers and publishing releases |
 | [Privacy & Security](PRIVACY_AND_SECURITY.md) | Data handling, encryption, signing |

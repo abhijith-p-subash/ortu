@@ -35,7 +35,8 @@ Bindings are validated as Tauri accelerator strings (e.g.
 |--------|-------|-----------|
 | Move selection | `↑` / `↓` or `⌃K` / `⌃J` | `↑` / `↓` or `Ctrl+K` / `Ctrl+J` |
 | Jump a page / to the ends | `PageUp` / `PageDown`, `Home` / `End` | `PageUp` / `PageDown`, `Home` / `End` |
-| Preview the whole text | `⌘L` or right click | `Ctrl+L` or right click |
+| Preview the whole text | `⌘L` | `Ctrl+L` |
+| Open the entry menu (native app) | right click, `⋮` or `⌘↵` | right click, `⋮`, `Ctrl+Enter` or `Shift+F10` |
 | Copy selected item | `Enter` / click | `Enter` / click |
 | Quick copy by position | `⌘1`–`⌘9` | `Ctrl+1`–`Ctrl+9` |
 | Delete item | `Del` / `⌘⌫` | `Del` / `Ctrl+Backspace` |
@@ -55,7 +56,9 @@ Bindings are validated as Tauri accelerator strings (e.g.
 | Hide popup | `Esc` |
 | Move selection | `↑` / `↓` or `Ctrl+K` / `Ctrl+J` |
 | Jump a page / to the ends | `PageUp` / `PageDown`, `Home` / `End` |
-| Preview the whole text | `⌘`/`Ctrl` + `L`, or right click |
+| Preview the whole text | `⌘`/`Ctrl` + `L` |
+| Open the entry menu (native app) | right click, `⋮`, `⌘`/`Ctrl` + `Enter`, `Shift+F10` or the Menu key |
+| Close the popup | `Esc`, or the open-popup shortcut again (Windows, native app) |
 | Quick copy by position | `⌘`/`Ctrl` + `1`–`9` |
 | Restore the default popup size | `⌘`/`Ctrl` + `0` |
 
