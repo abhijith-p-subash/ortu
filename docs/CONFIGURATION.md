@@ -9,11 +9,16 @@ SQLite database — there are no external config files to edit by hand.
 | Setting (UI) | `app_meta` key | Values | Default |
 |--------------|----------------|--------|---------|
 | Theme | _(stored client-side)_ | `system` \| `light` \| `dark` | `dark` |
+| Accent color | _(stored client-side)_ | `#rrggbb` | `#ff8a3d` |
+| Start at login | `launch_at_login` | `0` \| `1` | unset = on |
+| Hide grouped entries from history | `hide_grouped_entries` | `0` \| `1` | unset = off |
+| Paste automatically from the popup | `paste_on_select` | `0` \| `1` | unset = on |
+| Paste shortcut for text (Linux) | `linux_paste_shortcut` | `shift-insert` \| `ctrl-v` | unset = `shift-insert` |
 | Auto-mask detected secrets | `auto_mask_secrets` | `0` \| `1` | `0` (off) |
-| Skip content marked confidential (macOS) | `skip_concealed_clips` | `0` \| `1` | unset = on |
+| Skip content marked confidential | `skip_concealed_clips` | `0` \| `1` | unset = on |
 | Pause capture (header pill) | `capture_paused` | `0` \| `1` | `0` (capturing) |
-| Keep history for | `retention_days` | `reboot` \| `0` \| `7` \| `30` \| `90` | `reboot` |
-| Max items | `retention_max_items` | `0` (unlimited) \| `500` \| `1000` \| `5000` | `0` |
+| Keep history for | `retention_days` | `reboot` \| `0` \| `7` \| `30` \| `90` | `0` (forever) |
+| Max items | `retention_max_items` | `0` (unlimited), `500`, `1000`, `5000`, `10000` or any custom number | `0` |
 | Global shortcuts | `shortcut_<action>` | Tauri accelerator string | see [SHORTCUTS.md](SHORTCUTS.md) |
 
 > Keys not listed here (e.g. `boot_session_id`, `fts_built`) are internal
@@ -27,12 +32,12 @@ In every mode, **pinned items and items in a user group are always kept** — on
 
 | Mode | What happens |
 |------|--------------|
-| **On reboot** (default) | On each OS reboot, all ungrouped & unpinned items are cleared (all content types). A normal app restart without a reboot clears nothing. |
-| **Forever** | Nothing is auto-removed. |
+| **On reboot** | On each OS reboot, all ungrouped & unpinned items are cleared (all content types). A normal app restart without a reboot clears nothing. |
+| **Forever** (default) | Nothing is auto-removed. |
 | **7 / 30 / 90 days** | Ungrouped & unpinned items older than N days are removed (checked periodically and on settings change). |
 
 The **Max items** cap independently limits how many ungrouped & unpinned items
-are retained, keeping the newest.
+are retained, keeping the newest. It is applied on every new capture.
 
 How "on reboot" is detected: the app records the OS boot time. If it differs from
 the stored value at launch, a reboot happened and the wipe runs once.
@@ -43,10 +48,10 @@ the stored value at launch, a reboot happened and the wipe runs once.
   classifier flags as secrets are masked in the UI and **encrypted at rest**.
   You can reveal them on demand. See
   [PRIVACY_AND_SECURITY.md](PRIVACY_AND_SECURITY.md).
-- **Skip content marked confidential** (`skip_concealed_clips`, macOS): copies
-  the source app marks as confidential or temporary (nspasteboard.org
-  conventions, used by most password managers) are never read or stored. On
-  unless set to `0`.
+- **Skip content marked confidential** (`skip_concealed_clips`): copies
+  the source app marks as confidential or temporary (nspasteboard.org on macOS,
+  the Windows clipboard history opt-out formats, `x-kde-passwordManagerHint` on
+  Linux Wayland) are never read or stored. On unless set to `0`.
 
 ## Global shortcuts
 
@@ -89,7 +94,8 @@ sensitive if your history contains secrets.
 
 ## Autostart & updates
 
-- **Autostart on login** is enabled by the app on first run.
+- **Autostart on login** is enabled by the app on first run. Turn it off with
+  **Start at login** in Settings.
 - **Update notices** check GitHub Releases via the Tauri updater plugin and show
   a banner when a newer version exists; the download and install happen in your
   browser and the platform installer, not inside Ortu. The update endpoint and

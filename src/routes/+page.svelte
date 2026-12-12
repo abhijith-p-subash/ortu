@@ -7,16 +7,20 @@
   import { platform } from "@tauri-apps/plugin-os";
   import { getVersion } from "@tauri-apps/api/app";
   import { buildSearchQuery, clipPreview } from "$lib/filters";
-  import { getKeyLabels, getShortcutSections, getNamedShortcuts, prettyAccelerator } from "$lib/shortcuts";
+  import { getKeyLabels, getShortcutSections, getNamedShortcuts, isLetter, prettyAccelerator } from "$lib/shortcuts";
   import { getAvailableUpdate, downloadUpdate, dismissUpdate, isUpdateDismissed } from "$lib/updater";
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/toast";
   import Toaster from "$lib/Toaster.svelte";
+  import ConfirmDialog from "$lib/ConfirmDialog.svelte";
+  import ClipPreview from "$lib/ClipPreview.svelte";
+  import { jumpTarget, needsDeleteConfirm, pageSize, dropRepeat } from "$lib/list";
   import "../app.css";
 
   // ── Core state ─────────────────────────────────────────
   let history = $state<ClipboardItem[]>([]);
-  let allItems = $state<ClipboardItem[]>([]); // unfiltered, for sidebar counts
+  let allItems = $state<ClipboardItem[]>([]); // unfiltered newest entries
+  let secureGroups = $state<string[]>([]);
   let groups = $state<string[]>([]);
   let searchQuery = $state("");
   let selectedIndex = $state(0);
@@ -209,16 +213,8 @@
   });
 
   // ── Derived: sidebar counts ────────────────────────────
-  let sidebarCounts = $derived.by(() => {
-    const all    = allItems.length;
-    const url    = allItems.filter(i => i.category === "URL").length;
-    const text   = allItems.filter(i => i.category === "Text").length;
-    const files  = allItems.filter(i => i.content_type === "files").length;
-    const groupCounts: Record<string, number> = {};
-    for (const g of groups) {
-      groupCounts[g] = allItems.filter(i => i.groups?.includes(g)).length;
-    }
-    return { all, url, text, files, groups: groupCounts };
+  let sidebarCounts = $state({
+    all: 0, url: 0, text: 0, images: 0, files: 0, groups: {} as Record<string, number>,
   });
 
   // ── Platform / version ─────────────────────────────────
@@ -430,9 +426,20 @@
 
   async function loadAllItems() {
     try {
-      const data = (await invoke("get_history", { search: null })) as ClipboardItem[];
+      const data = (await invoke("get_history", { search: null, includeGrouped: true })) as ClipboardItem[];
+      sidebarCounts = await invoke("get_sidebar_counts");
+      secureGroups = (await invoke("get_secure_groups")) as string[];
       allItems = data;
     } catch { /* non-critical */ }
+  }
+
+  async function toggleSecureGroup(name: string) {
+    const secure = !secureGroups.includes(name);
+    try {
+      await invoke("set_group_secure", { name, secure });
+      showToast(secure ? "Group encrypted and kept out of history" : "Group is no longer secure", "success");
+    } catch (e) { showToast("Failed: " + e, "error"); }
+    await refreshAll();
   }
 
   async function loadGroups() {
@@ -575,9 +582,23 @@
     await invoke("toggle_permanent", { id: item.id }); await refreshAll();
   }
 
+  let previewItem = $state<ClipboardItem | null>(null);
+
+  async function removeItem(item: ClipboardItem) {
+    await invoke("delete_entry", { id: item.id }); await loadHistory(); await loadAllItems();
+  }
+
   async function deleteItem(item: ClipboardItem) {
     if (!item) return;
-    await invoke("delete_entry", { id: item.id }); await loadHistory(); await loadAllItems();
+    if (!needsDeleteConfirm(item, groups)) return removeItem(item);
+    confirmAction(
+      item.is_permanent ? "Delete this pinned entry?" : "Delete this grouped entry?",
+      () => removeItem(item),
+    );
+  }
+
+  function openPreview(item: ClipboardItem | undefined) {
+    if (item) previewItem = item;
   }
 
   async function moveItemToGroup() {
@@ -672,13 +693,32 @@
       return;
     }
 
-    if (e.key === "Escape") invoke("close_window");
-    else if (e.key === "ArrowDown") {
+    // Dialogs keep these keys for moving inside their own fields.
+    const inDialog = (e.target as HTMLElement | null)?.closest?.(".modal-backdrop");
+    const jump = inDialog
+      ? null
+      : jumpTarget(e.key, selectedIndex, displayHistory.length, pageSize(container));
+    if (jump !== null) {
       e.preventDefault();
+      selectedIndex = jump;
+      scrollIntoView();
+      return;
+    }
+    if (isLetter(e, "l") && (e.metaKey || e.ctrlKey) && !inDialog) {
+      e.preventDefault();
+      openPreview(displayHistory[selectedIndex]);
+      return;
+    }
+
+    if (e.key === "Escape") invoke("close_window");
+    else if (e.key === "ArrowDown" || (e.ctrlKey && isLetter(e, "j"))) {
+      e.preventDefault();
+      if (dropRepeat(e)) return;
       selectedIndex = (selectedIndex + 1) % (displayHistory.length || 1);
       scrollIntoView();
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && isLetter(e, "k"))) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       selectedIndex = (selectedIndex - 1 + (displayHistory.length || 1)) % (displayHistory.length || 1);
       scrollIntoView();
     } else if (e.key === "Enter") {
@@ -686,18 +726,18 @@
       if (item) copyItem(item, selectedIndex);
     } else if (e.key === "Delete" || (e.metaKey && e.key === "Backspace")) {
       const item = displayHistory[selectedIndex];
-      if (item) deleteItem(item);
-    } else if (e.key === "p" && (e.metaKey || e.ctrlKey)) {
+      if (item) { e.preventDefault(); deleteItem(item); }
+    } else if (isLetter(e, "p") && (e.metaKey || e.ctrlKey)) {
       const item = displayHistory[selectedIndex];
       if (item) togglePermanent(item);
-    } else if (e.key === "c" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "c") && (e.metaKey || e.ctrlKey)) {
       const item = displayHistory[selectedIndex];
       if (item) { e.preventDefault(); categorizingItemId = item.id; isCategorizing = true; }
-    } else if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "s") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const item = displayHistory[selectedIndex];
       if (item) addToStack(item);
-    } else if (e.key === "g" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "g") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       isViewingGroups = !isViewingGroups;
       if (isViewingGroups) loadGroups();
@@ -706,11 +746,19 @@
 
   function scrollIntoView() {
     if (!container) return;
-    container.querySelector(`[data-index="${selectedIndex}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    container.querySelector(`[data-index="${selectedIndex}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
   // ── Effects ────────────────────────────────────────────
   $effect(() => { if (selectedIndex !== undefined) scrollIntoView(); });
+
+  // A new group starts at the top: the list must not keep the previous one's
+  // scroll position or selection.
+  $effect(() => {
+    selectedGroup; // track
+    selectedIndex = 0;
+    if (container) container.scrollTop = 0;
+  });
 
   // Debounced search/group reload: typing no longer fires a SQLite query +
   // fuzzy rerank on every keystroke. The deps below are tracked reactively.
@@ -794,7 +842,7 @@
 <!-- ═══════════════════════════════════════════════════════
      ROOT
 ════════════════════════════════════════════════════════ -->
-<div class="flex flex-col h-screen bg-app text-fg overflow-hidden selection:bg-[#FF8A3D]/20">
+<div class="flex flex-col h-screen bg-app text-fg overflow-hidden selection:bg-accent/20">
 
   <!-- ── Header ─────────────────────────────────────── -->
   <header class="{currentPlatform === 'macos' ? 'mt-6' : ''} h-[44px] shrink-0 px-4 flex items-center justify-between bg-app border-b border-overlay/[0.09]">
@@ -806,15 +854,12 @@
       class="group/cap flex items-center gap-2 h-[26px] pl-2 pr-2.5 rounded-full border transition-all
         {capturePaused
           ? 'border-overlay/[0.1] bg-overlay/[0.04] hover:bg-overlay/[0.07]'
-          : 'border-[#AEB291]/[0.22] bg-[#AEB291]/[0.08] hover:bg-[#AEB291]/[0.12]'}"
+          : 'border-highlight/[0.22] bg-highlight/[0.08] hover:bg-highlight/[0.12]'}"
     >
       <span class="relative flex h-[7px] w-[7px] shrink-0">
-        {#if !capturePaused}
-          <span class="absolute inline-flex h-full w-full rounded-full bg-[#AEB291] opacity-60 animate-ping"></span>
-        {/if}
-        <span class="relative inline-flex h-[7px] w-[7px] rounded-full {capturePaused ? 'bg-fg/30' : 'bg-[#AEB291]'}"></span>
+        <span class="relative inline-flex h-[7px] w-[7px] rounded-full {capturePaused ? 'bg-fg/30' : 'bg-highlight'}"></span>
       </span>
-      <span class="text-[11px] font-semibold tracking-tight {capturePaused ? 'text-fg/45' : 'text-[#AEB291]'}">
+      <span class="text-[11px] font-semibold tracking-tight {capturePaused ? 'text-fg/45' : 'text-highlight'}">
         {capturePaused ? "Paused" : "Capturing"}
       </span>
       {#if sidebarCounts.all > 0}
@@ -828,11 +873,11 @@
           onclick={() => { showStackPanel = !showStackPanel; if (showStackPanel) loadStack(); }}
           aria-label="Paste stack"
           title="Paste stack ({globalLabels.paste_stack} to paste next)"
-          class=" relative h-[26px] w-[26px] flex items-center justify-center rounded-md transition-all {pasteStack.length > 0 ? 'text-[#FF8A3D] hover:bg-[#FF8A3D]/[0.12]' : 'text-fg/55 hover:text-fg/90 hover:bg-overlay/[0.09]'}"
+          class=" relative h-[26px] w-[26px] flex items-center justify-center rounded-md transition-all {pasteStack.length > 0 ? 'text-accent hover:bg-accent/[0.12]' : 'text-fg/55 hover:text-fg/90 hover:bg-overlay/[0.09]'}"
         >
           <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           {#if pasteStack.length > 0}
-            <span class="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-[3px] rounded-full bg-[#FF8A3D] text-black text-[9px] font-bold flex items-center justify-center leading-none">{pasteStack.length}</span>
+            <span class="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-[3px] rounded-full bg-accent text-accent-fg text-[9px] font-bold flex items-center justify-center leading-none">{pasteStack.length}</span>
           {/if}
         </button>
         {#if showStackPanel}
@@ -843,7 +888,7 @@
             <div class="px-3 py-2.5 border-b border-overlay/[0.07] flex items-center justify-between">
               <span class="text-[11px] font-semibold text-fg/70">Paste Stack <span class="text-fg/35">({pasteStack.length})</span></span>
               {#if pasteStack.length > 0}
-                <button onclick={clearStack} class="text-[10px] text-fg/40 hover:text-[#FF8A3D] transition-colors">Clear all</button>
+                <button onclick={clearStack} class="text-[10px] text-fg/40 hover:text-accent transition-colors">Clear all</button>
               {/if}
             </div>
             {#if pasteStack.length === 0}
@@ -856,7 +901,7 @@
                   <div class="flex items-center gap-2 px-2.5 py-1.5 hover:bg-overlay/[0.05] group/stk">
                     <span class="w-4 shrink-0 text-[10px] font-mono text-fg/30 text-right">{i + 1}</span>
                     <span class="flex-1 min-w-0 truncate text-[12px] text-fg/70">{stackItemLabel(item)}</span>
-                    <button onclick={() => removeFromStack(item.id)} aria-label="Remove" class="shrink-0 opacity-0 group-hover/stk:opacity-100 text-fg/30 hover:text-[#FF8A3D] transition-all">
+                    <button onclick={() => removeFromStack(item.id)} aria-label="Remove" class="shrink-0 opacity-0 group-hover/stk:opacity-100 text-fg/30 hover:text-accent transition-all">
                       <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                     </button>
                   </div>
@@ -871,7 +916,7 @@
       </div>
       <button
         onclick={() => { newItemGroupInput = selectedGroup || ""; showAddItemModal = true; }}
-        class="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[11px] font-semibold text-black transition-all bg-[#FF8A3D] hover:bg-[#ff9a56] active:scale-95 shadow-sm shadow-[#FF8A3D]/25"
+        class="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[11px] font-semibold text-accent-fg transition-all bg-accent hover:bg-accent/85 active:scale-95 shadow-sm shadow-accent/25"
       >
         <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         Add
@@ -932,12 +977,12 @@
 
   <!-- ── Banners ───────────────────────────────────────── -->
   {#if updateAvailable}
-    <div class="mx-3 mt-2 flex items-center justify-between rounded-lg bg-[#AEB291]/[0.07] border border-[#AEB291]/[0.15] px-3 py-2">
+    <div class="mx-3 mt-2 flex items-center justify-between rounded-lg bg-highlight/[0.07] border border-highlight/[0.15] px-3 py-2">
       <p class="text-[11px] text-fg/50">
         Ortu <span class="font-semibold text-fg/80">v{latestVersion}</span> is available
       </p>
       <div class="flex items-center gap-3 shrink-0">
-        <button onclick={openUpdateDownload} class="text-[11px] font-semibold text-[#AEB291] hover:text-fg transition-colors">Download update →</button>
+        <button onclick={openUpdateDownload} class="text-[11px] font-semibold text-highlight hover:text-fg transition-colors">Download update →</button>
         <button onclick={dismissUpdateNotice} aria-label="Dismiss" class="text-fg/25 hover:text-fg/60 transition-colors">
           <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -946,7 +991,7 @@
   {/if}
 
   {#if currentPlatform === "macos" && !macAccessibilityGranted}
-    <div class="mx-3 mt-2 rounded-lg border border-[#FF8A3D]/[0.18] bg-[#FF8A3D]/[0.05] px-3 py-2.5">
+    <div class="mx-3 mt-2 rounded-lg border border-accent/[0.18] bg-accent/[0.05] px-3 py-2.5">
       <div class="flex items-start justify-between gap-3">
         <div>
           <p class="text-[12px] font-semibold text-fg/75">Accessibility permission needed</p>
@@ -958,7 +1003,7 @@
             {checkingMacAccessibility ? "…" : "Refresh"}
           </button>
           <button onclick={openMacAccessibilitySettings}
-            class="h-6 px-2.5 rounded-md bg-[#FF8A3D] text-[11px] font-semibold text-black hover:bg-[#ff9a56] transition-colors">
+            class="h-6 px-2.5 rounded-md bg-accent text-[11px] font-semibold text-accent-fg hover:bg-accent/85 transition-colors">
             Open Settings
           </button>
         </div>
@@ -976,13 +1021,13 @@
         <!-- All History -->
         <div class="relative flex items-center">
           {#if selectedGroup === null}
-            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#FF8A3D] rounded-r-full pointer-events-none" aria-hidden="true"></span>
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-accent rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === null ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === null ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => { selectedGroup = null; }}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === null ? 'text-[#FF8A3D]' : 'text-fg/38'}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === null ? 'text-accent' : 'text-fg/38'}">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
             </svg>
             <span class="flex-1 min-w-0 truncate">All History</span>
@@ -997,13 +1042,13 @@
         <!-- URLs -->
         <div class="relative flex items-center">
           {#if selectedGroup === 'URL'}
-            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-highlight rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === 'URL' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'URL' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => (selectedGroup = "URL")}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'URL' ? 'text-[#AEB291]' : 'text-fg/38'}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'URL' ? 'text-highlight' : 'text-fg/38'}">
               <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
             </svg>
             <span class="flex-1 min-w-0 truncate">URLs</span>
@@ -1016,13 +1061,13 @@
         <!-- Text -->
         <div class="relative flex items-center">
           {#if selectedGroup === 'Text'}
-            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-highlight rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === 'Text' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'Text' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => (selectedGroup = "Text")}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Text' ? 'text-[#AEB291]' : 'text-fg/38'}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Text' ? 'text-highlight' : 'text-fg/38'}">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>
             </svg>
             <span class="flex-1 min-w-0 truncate">Text</span>
@@ -1032,16 +1077,35 @@
           </button>
         </div>
 
+        <!-- Images -->
+        <div class="relative flex items-center">
+          {#if selectedGroup === 'Images'}
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-highlight rounded-r-full pointer-events-none" aria-hidden="true"></span>
+          {/if}
+          <button
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'Images' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            onclick={() => (selectedGroup = "Images")}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Images' ? 'text-highlight' : 'text-fg/38'}">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+            </svg>
+            <span class="flex-1 min-w-0 truncate">Images</span>
+            {#if sidebarCounts.images > 0}
+              <span class="text-[10px] text-fg/32 tabular-nums shrink-0">{sidebarCounts.images}</span>
+            {/if}
+          </button>
+        </div>
+
         <!-- Files -->
         <div class="relative flex items-center">
           {#if selectedGroup === 'Files'}
-            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-[#AEB291] rounded-r-full pointer-events-none" aria-hidden="true"></span>
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[18px] bg-highlight rounded-r-full pointer-events-none" aria-hidden="true"></span>
           {/if}
           <button
-            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-[13px] transition-all {selectedGroup === 'Files' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
+            class="w-full flex items-center gap-2.5 pl-3 pr-2 py-[7px] rounded-lg text-left text-[13px] transition-all {selectedGroup === 'Files' ? 'text-fg font-medium bg-overlay/[0.07]' : 'text-fg/52 hover:text-fg/80 hover:bg-overlay/[0.05]'}"
             onclick={() => (selectedGroup = "Files")}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Files' ? 'text-[#AEB291]' : 'text-fg/38'}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="{selectedGroup === 'Files' ? 'text-highlight' : 'text-fg/38'}">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
             </svg>
             <span class="flex-1 min-w-0 truncate">Files</span>
@@ -1056,7 +1120,7 @@
       <!-- Groups section -->
       <div class="flex items-center justify-between px-3 pb-1.5 pt-1">
         <span class="text-[9px] font-semibold uppercase tracking-[0.12em] text-fg/38">Groups</span>
-        <button onclick={() => (isViewingGroups = true)} class="text-fg/38 hover:text-[#AEB291] transition-colors" title="Manage groups">
+        <button onclick={() => (isViewingGroups = true)} class="text-fg/38 hover:text-highlight transition-colors" title="Manage groups">
           <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
       </div>
@@ -1065,31 +1129,42 @@
         {#each groups as group}
           <div class="group/g relative flex items-center">
             {#if selectedGroup === group}
-              <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[14px] bg-[#AEB291]/70 rounded-r-full pointer-events-none" aria-hidden="true"></span>
+              <span class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-[14px] bg-highlight/70 rounded-r-full pointer-events-none" aria-hidden="true"></span>
             {/if}
             {#if editingGroup === group}
               <input type="text" bind:value={editGroupName}
-                class="flex-1 bg-transparent text-[13px] pl-3 pr-2 py-1.5 focus:outline-none text-fg border-b border-[#AEB291]/25"
+                class="flex-1 bg-transparent text-[13px] pl-3 pr-2 py-1.5 focus:outline-none text-fg border-b border-highlight/25"
                 onblur={renameGroup}
                 onkeydown={(e) => { if (e.key === "Enter") renameGroup(); if (e.key === "Escape") editingGroup = null; }} />
             {:else}
               <button
-                class="flex-1 min-w-0 flex items-center pl-3 pr-1 py-1.5 text-[13px] truncate transition-colors {selectedGroup === group ? 'text-fg font-medium' : 'text-fg/52 hover:text-fg/80'}"
+                class="flex-1 min-w-0 flex items-center pl-3 pr-1 py-1.5 text-left text-[13px] truncate transition-colors {selectedGroup === group ? 'text-fg font-medium' : 'text-fg/52 hover:text-fg/80'}"
                 onclick={() => { selectedGroup = group; }}
               >
                 <span class="block truncate flex-1">{group}</span>
+                {#if secureGroups.includes(group)}
+                  <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="ml-1.5 shrink-0 text-accent" aria-label="Secure group"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                {/if}
                 {#if sidebarCounts.groups[group] !== undefined && sidebarCounts.groups[group] > 0}
                   <span class="text-[10px] text-fg/30 tabular-nums ml-1.5 shrink-0">{sidebarCounts.groups[group]}</span>
                 {/if}
               </button>
               <div class="flex opacity-0 group-hover/g:opacity-100 pr-0.5 gap-px transition-opacity">
+                <button
+                  onclick={() => toggleSecureGroup(group)}
+                  title={secureGroups.includes(group) ? "Stop keeping this group secure" : "Make secure: encrypt and keep out of history"}
+                  aria-label="Toggle secure group"
+                  class="h-5 w-5 flex items-center justify-center rounded text-fg/35 hover:text-accent"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </button>
                 <button onclick={() => { editingGroup = group; editGroupName = group; }} class="p-1 text-fg/38 hover:text-fg/80 rounded transition-colors" title="Rename">
                   <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </button>
                 <button onclick={() => exportGroup(group)} class="p-1 text-fg/38 hover:text-fg/80 rounded transition-colors" title="Export">
                   <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 </button>
-                <button onclick={() => deleteGroup(group)} class="p-1 text-fg/38 hover:text-[#FF8A3D] rounded transition-colors" title="Delete">
+                <button onclick={() => deleteGroup(group)} class="p-1 text-fg/38 hover:text-accent rounded transition-colors" title="Delete">
                   <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                 </button>
               </div>
@@ -1115,7 +1190,7 @@
           </div>
           {#if selectedGroup}
             <div class="flex items-center gap-1.5 shrink-0 rounded-full bg-overlay/[0.06] border border-overlay/[0.08] px-2.5 py-1">
-              <span class="text-[11px] font-medium text-[#AEB291]">{selectedGroup}</span>
+              <span class="text-[11px] font-medium text-highlight">{selectedGroup}</span>
               <button onclick={() => (selectedGroup = null)} aria-label="Clear filter" class="text-fg/25 hover:text-fg/60 transition-colors leading-none">
                 <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
@@ -1156,7 +1231,7 @@
                   <span class="text-[11px] text-fg/30">Instantly copy by position</span>
                 </div>
                 <div class="flex items-center gap-3 p-3 bg-overlay/[0.03] rounded-xl border border-overlay/[0.05]">
-                  <div class="w-[26px] h-[18px] bg-[#FF8A3D] rounded flex items-center justify-center shrink-0">
+                  <div class="w-[26px] h-[18px] bg-accent rounded flex items-center justify-center shrink-0">
                     <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                   </div>
                   <span class="text-[11px] text-fg/30">Add items manually with Add</span>
@@ -1180,19 +1255,20 @@
                 {@const isFlashing = flashingItemId === item.id}
                 {@const isSelected = selectedIndex === index}
                 <div
-                  class="group/card relative rounded-xl border transition-all duration-150 cursor-pointer select-none overflow-hidden
+                  class="group/card relative rounded-xl border cursor-pointer select-none overflow-hidden
                     {isFlashing ? 'bg-green-500/[0.07] border-green-500/[0.3] shadow-lg shadow-green-500/[0.08]' :
-                     isSelected ? 'bg-[#FF8A3D]/[0.07] border-[#FF8A3D]/[0.22] shadow-md shadow-[#FF8A3D]/[0.08]' :
+                     isSelected ? 'bg-accent/[0.07] border-accent/[0.22] shadow-md shadow-accent/[0.08]' :
                                   'bg-amber-400/[0.03] border-amber-400/[0.12] hover:bg-amber-400/[0.05] hover:border-amber-400/[0.18] hover:shadow-lg hover:shadow-black/[0.25] hover:-translate-y-px'}
                     active:scale-[0.995] active:translate-y-0"
                   onclick={() => { selectedIndex = index; }}
                   onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyItem(item, index); } }}
+                  oncontextmenu={(e) => { e.preventDefault(); selectedIndex = index; openPreview(item); }}
                   role="button" tabindex="0" data-index={index}
                 >
                   <!-- Pinned left bar (amber, always visible) -->
                   <div class="absolute left-0 top-0 bottom-0 w-[3px] bg-amber-400/{isSelected ? '70' : '45'} rounded-r-full" aria-hidden="true"></div>
                   {#if isSelected}
-                    <div class="absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b from-[#FF8A3D] to-[#ff6b1a] rounded-r-full" aria-hidden="true"></div>
+                    <div class="absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b from-accent to-accent/80 rounded-r-full" aria-hidden="true"></div>
                   {/if}
 
                   <div class="pl-4 pr-3 pt-3 pb-2.5">
@@ -1222,24 +1298,25 @@
                   {@const isFlashing = flashingItemId === item.id}
                   {@const isSelected = selectedIndex === index}
                   <div
-                    class="group/card relative rounded-xl border transition-all duration-150 cursor-pointer select-none overflow-hidden
+                    class="group/card relative rounded-xl border cursor-pointer select-none overflow-hidden
                       {isFlashing ? 'bg-green-500/[0.07] border-green-500/[0.3] shadow-lg shadow-green-500/[0.08]' :
-                       isSelected ? 'bg-[#FF8A3D]/[0.08] border-[#FF8A3D]/[0.28] shadow-md shadow-[#FF8A3D]/[0.1]' :
+                       isSelected ? 'bg-accent/[0.08] border-accent/[0.28] shadow-md shadow-accent/[0.1]' :
                                     'bg-overlay/[0.04] border-overlay/[0.1] hover:bg-overlay/[0.06] hover:border-overlay/[0.16] hover:shadow-lg hover:shadow-black/[0.3] hover:-translate-y-px'}
                       active:scale-[0.995] active:translate-y-0"
                     onclick={() => copyItem(item, index)}
                     onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyItem(item, index); } }}
+                    oncontextmenu={(e) => { e.preventDefault(); selectedIndex = index; openPreview(item); }}
                     role="button" tabindex="0" data-index={index}
                   >
                     <!-- Content-type left accent (non-selected) -->
                     {#if isSelected}
-                      <div class="absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b from-[#FF8A3D] to-[#ff6b1a] rounded-r-full" aria-hidden="true"></div>
+                      <div class="absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b from-accent to-accent/80 rounded-r-full" aria-hidden="true"></div>
                     {:else if urlInfo}
                       <div class="absolute left-0 top-0 bottom-0 w-[2px] bg-sky-400/30 rounded-r-full" aria-hidden="true"></div>
                     {:else if codeLang}
                       <div class="absolute left-0 top-0 bottom-0 w-[2px] bg-violet-400/30 rounded-r-full" aria-hidden="true"></div>
                     {:else if item.is_manual}
-                      <div class="absolute left-0 top-0 bottom-0 w-[2px] bg-[#FF8A3D]/25 rounded-r-full" aria-hidden="true"></div>
+                      <div class="absolute left-0 top-0 bottom-0 w-[2px] bg-accent/25 rounded-r-full" aria-hidden="true"></div>
                     {/if}
 
                     <div class="pl-4 pr-3 pt-3 pb-2.5">
@@ -1285,7 +1362,7 @@
               {#if isImagePath(f) && fileThumbCache[f]}
                 <img src={fileThumbCache[f]} alt="" class="h-14 w-14 rounded-md object-cover border border-overlay/[0.08] shrink-0 bg-black/20" />
               {:else}
-                <span class="flex items-center justify-center h-14 w-14 rounded-md bg-overlay/[0.05] border border-overlay/[0.08] text-[10px] font-bold uppercase tracking-wide text-[#AEB291]/85 shrink-0">{fileExt(f)}</span>
+                <span class="flex items-center justify-center h-14 w-14 rounded-md bg-overlay/[0.05] border border-overlay/[0.08] text-[10px] font-bold uppercase tracking-wide text-highlight/85 shrink-0">{fileExt(f)}</span>
               {/if}
               <span class="text-[13px] text-fg/70 truncate">{baseName(f)}</span>
             </div>
@@ -1295,11 +1372,11 @@
       {:else if item.is_sensitive}
         <!-- Sensitive item: encrypted at rest, masked until revealed -->
         {#if item.description}
-          <p class="text-[10px] font-semibold text-[#AEB291]/70 truncate mb-1">{item.description}</p>
+          <p class="text-[10px] font-semibold text-highlight/70 truncate mb-1">{item.description}</p>
         {/if}
         {#if revealedCache[item.id] !== undefined}
           <p class="text-[13px] text-fg/80 font-mono break-all whitespace-pre-wrap {expandedItems.includes(item.id) ? '' : 'line-clamp-3'}">{revealedCache[item.id]}</p>
-          <button onclick={(e) => { e.stopPropagation(); hideRevealed(item.id); }} class="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#FF8A3D]/80 hover:text-[#FF8A3D] transition-colors">
+          <button onclick={(e) => { e.stopPropagation(); hideRevealed(item.id); }} class="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-accent/80 hover:text-accent transition-colors">
             <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
             Hide
           </button>
@@ -1307,7 +1384,7 @@
           <div class="flex items-center gap-2.5 py-0.5">
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-amber-400/70 shrink-0"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span class="text-[15px] tracking-[0.3em] text-fg/40 select-none font-mono leading-none">••••••••</span>
-            <button onclick={(e) => { e.stopPropagation(); revealItem(item); }} class="text-[10px] font-semibold text-[#FF8A3D]/80 hover:text-[#FF8A3D] transition-colors">Reveal</button>
+            <button onclick={(e) => { e.stopPropagation(); revealItem(item); }} class="text-[10px] font-semibold text-accent/80 hover:text-accent transition-colors">Reveal</button>
           </div>
         {/if}
 
@@ -1319,10 +1396,10 @@
       {:else if urlInfo}
         <!-- URL item: domain = small context label, path = primary content -->
         <div class="flex items-center gap-1.5 mb-1.5">
-          <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[#AEB291]/62 shrink-0">
+          <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-highlight/[0.62] shrink-0">
             <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
           </svg>
-          <span class="text-[10px] font-semibold text-[#AEB291]/78 uppercase tracking-wider">{urlInfo.domain}</span>
+          <span class="text-[10px] font-semibold text-highlight/[0.78] uppercase tracking-wider">{urlInfo.domain}</span>
         </div>
         <p class="text-[13px] text-fg/75 {urlInfo.path ? 'break-all line-clamp-2' : 'font-medium truncate'} leading-relaxed">
           {urlInfo.path || urlInfo.domain}
@@ -1331,7 +1408,7 @@
       {:else if codeLang}
         <!-- Code item: language badge + monospace content -->
         <div class="flex items-center gap-2 mb-1.5">
-          <span class="text-[9px] font-bold uppercase tracking-widest px-1.5 py-0.5 rounded bg-[#AEB291]/[0.12] text-[#AEB291]/80 border border-[#AEB291]/[0.22]">{codeLang}</span>
+          <span class="text-[9px] font-bold uppercase tracking-widest px-1.5 py-0.5 rounded bg-highlight/[0.12] text-highlight/80 border border-highlight/[0.22]">{codeLang}</span>
         </div>
         <p class="text-[12px] text-fg/60 font-mono leading-relaxed break-all {expandedItems.includes(item.id) ? '' : 'line-clamp-3'} bg-overlay/[0.02] rounded-lg px-2.5 py-2">
           {clipPreview(item.raw_content, item.content_type)}
@@ -1359,12 +1436,12 @@
 
     <!-- Action trio (hover / selected) -->
     <div class="flex items-center gap-0.5 shrink-0 self-start transition-opacity {isSelected ? 'opacity-100' : 'opacity-0 group-hover/card:opacity-100'}">
-      <button class="p-1.5 rounded-lg transition-all hover:bg-overlay/[0.07] text-fg/40 hover:text-[#FF8A3D]"
+      <button class="p-1.5 rounded-lg transition-all hover:bg-overlay/[0.07] text-fg/40 hover:text-accent"
         onclick={(e) => { e.stopPropagation(); addToStack(item); }} title="Add to paste stack ({namedShortcuts.addToStack})">
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
       </button>
       {#if item.content_type !== "image" && item.content_type !== "files" && !item.is_sensitive}
-        <button class="p-1.5 rounded-lg transition-all text-fg/40 hover:text-[#AEB291] hover:bg-overlay/[0.07]"
+        <button class="p-1.5 rounded-lg transition-all text-fg/40 hover:text-highlight hover:bg-overlay/[0.07]"
           onclick={(e) => { e.stopPropagation(); copyAsTarget = item; }} title="Copy as…">
           <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
         </button>
@@ -1385,7 +1462,7 @@
           <line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
         </svg>
       </button>
-      <button class="p-1.5 rounded-lg text-fg/40 hover:text-[#AEB291] hover:bg-overlay/[0.07] transition-all"
+      <button class="p-1.5 rounded-lg text-fg/40 hover:text-highlight hover:bg-overlay/[0.07] transition-all"
         onclick={(e) => { e.stopPropagation(); openEditModal(item); }} title="Edit">
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
@@ -1397,7 +1474,7 @@
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>
         </svg>
       </button>
-      <button class="p-1.5 rounded-lg text-fg/40 hover:text-[#FF8A3D] hover:bg-[#FF8A3D]/[0.1] transition-all"
+      <button class="p-1.5 rounded-lg text-fg/40 hover:text-accent hover:bg-accent/[0.1] transition-all"
         onclick={(e) => { e.stopPropagation(); deleteItem(item); }} title="Delete">
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
@@ -1419,27 +1496,27 @@
       <!-- Group / category pills -->
       {#if item.groups && item.groups.length > 0}
         {#each item.groups as grp}
-          <div class="inline-flex items-center rounded-full bg-overlay/[0.07] border border-overlay/[0.12] hover:border-[#AEB291]/35 transition-colors overflow-hidden">
+          <div class="inline-flex items-center rounded-full bg-overlay/[0.07] border border-overlay/[0.12] hover:border-highlight/35 transition-colors overflow-hidden">
             <button
-              class="text-[9px] font-semibold uppercase tracking-wide py-0.5 pl-2 {selectedGroup === grp ? 'pr-1' : 'pr-2'} text-fg/48 hover:text-[#AEB291] transition-colors"
+              class="text-[9px] font-semibold uppercase tracking-wide py-0.5 pl-2 {selectedGroup === grp ? 'pr-1' : 'pr-2'} text-fg/48 hover:text-highlight transition-colors"
               onclick={(e) => { e.stopPropagation(); selectedGroup = grp; }}
             >{grp}</button>
             {#if selectedGroup === grp}
               <button
                 onclick={(e) => { e.stopPropagation(); removeFromGroup(item, grp); }}
-                class="pr-1.5 text-[11px] leading-none text-fg/35 hover:text-[#FF8A3D] transition-colors"
+                class="pr-1.5 text-[11px] leading-none text-fg/35 hover:text-accent transition-colors"
                 title="Remove from group">×</button>
             {/if}
           </div>
         {/each}
       {:else if item.category}
         <button
-          class="text-[9px] font-semibold uppercase tracking-wide py-0.5 px-2 rounded-full bg-overlay/[0.07] text-fg/48 border border-overlay/[0.12] hover:text-[#AEB291] hover:border-[#AEB291]/35 transition-colors"
+          class="text-[9px] font-semibold uppercase tracking-wide py-0.5 px-2 rounded-full bg-overlay/[0.07] text-fg/48 border border-overlay/[0.12] hover:text-highlight hover:border-highlight/35 transition-colors"
           onclick={(e) => { e.stopPropagation(); selectedGroup = item.category; }}
         >{item.category}</button>
       {/if}
       {#if item.is_manual}
-        <span class="text-[9px] font-semibold uppercase tracking-wide py-0.5 px-2 rounded-full bg-[#FF8A3D]/[0.1] text-[#FF8A3D]/68 border border-[#FF8A3D]/[0.2]">manual</span>
+        <span class="text-[9px] font-semibold uppercase tracking-wide py-0.5 px-2 rounded-full bg-accent/[0.1] text-accent/68 border border-accent/[0.2]">manual</span>
       {/if}
       <!-- Relative time -->
       <span class="text-[10px] text-fg/32">{relativeTime(item.created_at)}</span>
@@ -1448,7 +1525,7 @@
     <button
       onclick={(e) => { e.stopPropagation(); copyItem(item, index); }}
       title="Copy"
-      class="shrink-0 ml-2 p-1 rounded-md transition-all {isSelected ? 'opacity-100 text-[#FF8A3D]/80 hover:text-[#FF8A3D] hover:bg-[#FF8A3D]/[0.1]' : 'opacity-0 group-hover/card:opacity-100 text-fg/40 group-hover/card:text-fg/65 hover:bg-overlay/[0.07]'}"
+      class="shrink-0 ml-2 p-1 rounded-md transition-all {isSelected ? 'opacity-100 text-accent/80 hover:text-accent hover:bg-accent/[0.1]' : 'opacity-0 group-hover/card:opacity-100 text-fg/40 group-hover/card:text-fg/65 hover:bg-overlay/[0.07]'}"
     >
       <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
@@ -1468,13 +1545,13 @@
     <div class="modal-box w-full max-w-sm">
       <h3 class="modal-title">Export Data</h3>
       <div class="max-h-52 overflow-y-auto custom-scrollbar mb-4 border border-overlay/[0.06] rounded-xl p-1.5 space-y-px">
-        <label class="modal-check-row"><input type="checkbox" checked={exportSelectedGroups.length === 0} onchange={() => (exportSelectedGroups = [])} class="accent-[#FF8A3D]" /><span class="font-medium">All Data</span></label>
+        <label class="modal-check-row"><input type="checkbox" checked={exportSelectedGroups.length === 0} onchange={() => (exportSelectedGroups = [])} class="accent-accent" /><span class="font-medium">All Data</span></label>
         <div class="h-px bg-overlay/[0.05]"></div>
         {#each groups as group}
           <label class="modal-check-row">
             <input type="checkbox" checked={exportSelectedGroups.includes(group)}
               onchange={(e) => { if (e.currentTarget.checked) exportSelectedGroups = [...exportSelectedGroups, group]; else exportSelectedGroups = exportSelectedGroups.filter(g => g !== group); }}
-              class="accent-[#FF8A3D]" />
+              class="accent-accent" />
             <span>{group}</span>
           </label>
         {/each}
@@ -1495,7 +1572,7 @@
       <div class="space-y-2 mb-5">
         {#each ([["merge","Merge","Combine with existing data"], ["replace","Replace","Overwrite all existing data"]] as const) as [val, label, desc]}
           <label class="flex items-center gap-3 p-3 border rounded-xl cursor-pointer transition-colors {importMode === val ? 'border-overlay/[0.12] bg-overlay/[0.04]' : 'border-overlay/[0.05] hover:bg-overlay/[0.03]'}">
-            <input type="radio" name="importMode" value={val} bind:group={importMode} class="accent-[#FF8A3D]" />
+            <input type="radio" name="importMode" value={val} bind:group={importMode} class="accent-accent" />
             <div>
               <div class="text-[12px] font-semibold text-fg/70">{label}</div>
               <div class="text-[10px] text-fg/30 mt-0.5">{desc}</div>
@@ -1525,14 +1602,14 @@
       <div class="p-5 border-b border-overlay/[0.05] shrink-0">
         <div class="flex items-center gap-2">
           <input type="text" bind:value={newGroupName} placeholder="New group name…" class="modal-input flex-1" onkeydown={(e) => { if (e.key === "Enter") createGroup(); }} />
-          <button onclick={createGroup} class="h-9 px-4 bg-[#AEB291]/80 hover:bg-[#AEB291] text-black text-[12px] font-semibold rounded-lg transition-colors">Create</button>
+          <button onclick={createGroup} class="h-9 px-4 bg-highlight/80 hover:bg-highlight text-accent-fg text-[12px] font-semibold rounded-lg transition-colors">Create</button>
         </div>
       </div>
       <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-1.5">
         {#each groups as group}
           <div class="flex items-center justify-between p-3 bg-overlay/[0.03] rounded-xl border border-overlay/[0.05] hover:border-overlay/[0.09] transition-all">
             <div class="flex items-center gap-3 flex-1 min-w-0">
-              <div class="w-8 h-8 rounded-lg bg-overlay/[0.05] flex items-center justify-center text-[#FF8A3D]/40 shrink-0">
+              <div class="w-8 h-8 rounded-lg bg-overlay/[0.05] flex items-center justify-center text-accent/40 shrink-0">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
               </div>
               {#if editingGroup === group}
@@ -1545,7 +1622,7 @@
             <div class="flex items-center gap-1">
               <button onclick={() => { editingGroup = group; editGroupName = group; }} class="p-1.5 text-fg/25 hover:text-fg/70 hover:bg-overlay/[0.05] rounded-lg transition-all" title="Rename"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
               <button onclick={() => exportGroup(group)} class="p-1.5 text-fg/25 hover:text-fg/70 hover:bg-overlay/[0.05] rounded-lg transition-all" title="Export"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
-              <button onclick={() => deleteGroup(group)} class="p-1.5 text-fg/25 hover:text-[#FF8A3D] hover:bg-[#FF8A3D]/[0.08] rounded-lg transition-all" title="Delete"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>
+              <button onclick={() => deleteGroup(group)} class="p-1.5 text-fg/25 hover:text-accent hover:bg-accent/[0.08] rounded-lg transition-all" title="Delete"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>
             </div>
           </div>
         {:else}
@@ -1574,19 +1651,19 @@
       <div class="flex-1 overflow-y-auto custom-scrollbar p-1.5 space-y-px">
         {#each groups.filter(g => g.toLowerCase().includes(newGroupName.toLowerCase())) as group}
           <button onclick={() => { newGroupName = group; moveItemToGroup(); }} class="w-full text-left px-3 py-2 text-[12px] hover:bg-overlay/[0.05] rounded-lg transition-colors flex items-center gap-2 text-fg/40 hover:text-fg/80">
-            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[#FF8A3D]/40 shrink-0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-accent/40 shrink-0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             {group}
           </button>
         {/each}
         {#if newGroupName && !groups.includes(newGroupName)}
-          <button onclick={moveItemToGroup} class="w-full text-left px-3 py-2 text-[12px] hover:bg-[#FF8A3D]/[0.07] rounded-lg transition-colors flex items-center gap-2 text-[#FF8A3D]/70">
+          <button onclick={moveItemToGroup} class="w-full text-left px-3 py-2 text-[12px] hover:bg-accent/[0.07] rounded-lg transition-colors flex items-center gap-2 text-accent/70">
             <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             Create "{newGroupName}"
           </button>
         {/if}
       </div>
       <div class="p-2 border-t border-overlay/[0.05] flex justify-end shrink-0">
-        <button onclick={moveItemToGroup} disabled={!newGroupName.trim()} class="h-7 px-4 bg-[#AEB291]/80 hover:bg-[#AEB291] text-black rounded-lg text-[11px] font-semibold transition-colors disabled:opacity-30">Save</button>
+        <button onclick={moveItemToGroup} disabled={!newGroupName.trim()} class="h-7 px-4 bg-highlight/80 hover:bg-highlight text-accent-fg rounded-lg text-[11px] font-semibold transition-colors disabled:opacity-30">Save</button>
       </div>
     </div>
   </div>
@@ -1650,8 +1727,8 @@
           </div>
           <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-fg/20 group-hover:text-fg/40 transition-colors"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
         </a>
-        <div class="p-3 bg-[#FF8A3D]/[0.05] rounded-xl border border-[#FF8A3D]/[0.09]">
-          <div class="text-[9px] font-semibold uppercase tracking-[0.1em] text-[#FF8A3D]/40 mb-1.5">Privacy First</div>
+        <div class="p-3 bg-accent/[0.05] rounded-xl border border-accent/[0.09]">
+          <div class="text-[9px] font-semibold uppercase tracking-[0.1em] text-accent/40 mb-1.5">Privacy First</div>
           <p class="text-[11px] text-fg/35">All data stored locally. No cloud, no tracking.</p>
         </div>
         <p class="text-center text-[10px] text-fg/15">© 2025–2026 Abhijith P Subash · Free and open source under the MIT License</p>
@@ -1703,7 +1780,7 @@
             <textarea id="snip-body" bind:value={editSnippetBody} rows="6" placeholder="Type your snippet… use variables below" class="modal-input w-full resize-none font-mono text-[12px]"></textarea>
           </div>
           <div class="p-2.5 bg-overlay/[0.03] rounded-lg border border-overlay/[0.05]">
-            <p class="text-[10px] text-fg/40 leading-relaxed">Variables: <span class="text-[#AEB291]/80 font-mono">&lbrace;&lbrace;clipboard&rbrace;&rbrace; &lbrace;&lbrace;date&rbrace;&rbrace; &lbrace;&lbrace;time&rbrace;&rbrace; &lbrace;&lbrace;datetime&rbrace;&rbrace; &lbrace;&lbrace;date:%d %b %Y&rbrace;&rbrace; &lbrace;&lbrace;uuid&rbrace;&rbrace; &lbrace;&lbrace;input:Name&rbrace;&rbrace;</span></p>
+            <p class="text-[10px] text-fg/40 leading-relaxed">Variables: <span class="text-highlight/80 font-mono">&lbrace;&lbrace;clipboard&rbrace;&rbrace; &lbrace;&lbrace;date&rbrace;&rbrace; &lbrace;&lbrace;time&rbrace;&rbrace; &lbrace;&lbrace;datetime&rbrace;&rbrace; &lbrace;&lbrace;date:%d %b %Y&rbrace;&rbrace; &lbrace;&lbrace;uuid&rbrace;&rbrace; &lbrace;&lbrace;input:Name&rbrace;&rbrace;</span></p>
           </div>
           <div class="flex justify-end gap-2 pt-1">
             <button onclick={cancelSnippetEdit} class="btn-ghost">Cancel</button>
@@ -1724,11 +1801,11 @@
                     <div class="text-[11px] text-fg/35 truncate">{s.body}</div>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
-                    <button onclick={() => useSnippet(s)} class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#FF8A3D] text-black hover:bg-[#ff9a56] transition-colors">Use</button>
+                    <button onclick={() => useSnippet(s)} class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-accent text-accent-fg hover:bg-accent/85 transition-colors">Use</button>
                     <button onclick={() => startEditSnippet(s)} aria-label="Edit" class="p-1.5 rounded-md text-fg/40 hover:text-fg/80 hover:bg-overlay/[0.07] transition-all">
                       <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                     </button>
-                    <button onclick={() => removeSnippet(s.id)} aria-label="Delete" class="p-1.5 rounded-md text-fg/40 hover:text-[#FF8A3D] hover:bg-[#FF8A3D]/[0.1] transition-all">
+                    <button onclick={() => removeSnippet(s.id)} aria-label="Delete" class="p-1.5 rounded-md text-fg/40 hover:text-accent hover:bg-accent/[0.1] transition-all">
                       <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                     </button>
                   </div>
@@ -1779,7 +1856,7 @@
       </div>
       <div class="p-5 space-y-3.5">
         <div>
-          <label for="item-content" class="modal-field-label">Content <span class="text-[#FF8A3D]">*</span></label>
+          <label for="item-content" class="modal-field-label">Content <span class="text-accent">*</span></label>
           <textarea id="item-content" bind:value={newItemContent} placeholder="Paste or type content here…" rows="5"
             class="modal-input w-full resize-none"
             onkeydown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) addManualItem(); }}></textarea>
@@ -1787,7 +1864,7 @@
         <div>
           <div class="flex items-center justify-between mb-1">
             <label for="item-desc" class="modal-field-label mb-0">Description <span class="normal-case tracking-normal font-normal text-fg/20">(optional)</span></label>
-            <span class="text-[9px] tabular-nums {newItemDescription.length > 70 ? 'text-[#FF8A3D]/70' : 'text-fg/20'}">{newItemDescription.length}/80</span>
+            <span class="text-[9px] tabular-nums {newItemDescription.length > 70 ? 'text-accent/70' : 'text-fg/20'}">{newItemDescription.length}/80</span>
           </div>
           <input id="item-desc" type="text" bind:value={newItemDescription} placeholder="Short label, e.g. AWS prod key…" class="modal-input w-full" maxlength="80" />
         </div>
@@ -1828,7 +1905,7 @@
       <div class="p-5 space-y-3.5">
         <!-- Content — primary field, large -->
         <div>
-          <label for="edit-content" class="modal-field-label">Content <span class="text-[#FF8A3D]">*</span></label>
+          <label for="edit-content" class="modal-field-label">Content <span class="text-accent">*</span></label>
           <textarea id="edit-content" bind:value={editContent} placeholder="Content…" rows="6"
             class="modal-input w-full resize-none"
             onkeydown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveEditItem(); }}></textarea>
@@ -1837,7 +1914,7 @@
         <div>
           <div class="flex items-center justify-between mb-1">
             <label for="edit-desc" class="modal-field-label mb-0">Description <span class="normal-case tracking-normal font-normal text-fg/20">(optional)</span></label>
-            <span class="text-[9px] tabular-nums {editDescription.length > 70 ? 'text-[#FF8A3D]/70' : 'text-fg/20'}">{editDescription.length}/80</span>
+            <span class="text-[9px] tabular-nums {editDescription.length > 70 ? 'text-accent/70' : 'text-fg/20'}">{editDescription.length}/80</span>
           </div>
           <input id="edit-desc" type="text" bind:value={editDescription} placeholder="Short label, e.g. AWS prod key…"
             class="modal-input w-full" maxlength="80"
@@ -1857,14 +1934,19 @@
 
 <!-- Confirm -->
 {#if confirmModal}
-  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) confirmModal = null; }} onkeydown={(e) => { if (e.key === "Escape") confirmModal = null; }} role="dialog" aria-modal="true" tabindex="-1">
-    <div class="modal-box w-full max-w-xs">
-      <p class="text-[13px] text-fg/55 leading-relaxed mb-5">{confirmModal.message}</p>
-      <div class="flex justify-end gap-2">
-        <button onclick={() => (confirmModal = null)} class="btn-ghost">Cancel</button>
-        <button onclick={() => { const cb = confirmModal?.onConfirm; confirmModal = null; cb?.(); }} class="btn-primary">Confirm</button>
-      </div>
-    </div>
+  <div class="fixed inset-0 z-[60]">
+    <ConfirmDialog
+      message={confirmModal.message}
+      onConfirm={() => { const cb = confirmModal?.onConfirm; confirmModal = null; cb?.(); }}
+      onCancel={() => (confirmModal = null)} />
+  </div>
+{/if}
+
+{#if previewItem}
+  <div class="fixed inset-0 z-[60]">
+    <ClipPreview item={previewItem} useLabel="copy"
+      onUse={() => { const item = previewItem!; previewItem = null; copyItem(item, selectedIndex); }}
+      onClose={() => (previewItem = null)} />
   </div>
 {/if}
 
@@ -1878,7 +1960,7 @@
       <div class="flex justify-end gap-2">
         <button onclick={() => (showImportGroupModal = false)} class="btn-ghost">Cancel</button>
         <button onclick={confirmImportGroup} disabled={!importGroupNameInput.trim()}
-          class="h-8 px-4 bg-[#AEB291]/80 hover:bg-[#AEB291] text-black rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-35">Import</button>
+          class="h-8 px-4 bg-highlight/80 hover:bg-highlight text-accent-fg rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-35">Import</button>
       </div>
     </div>
   </div>

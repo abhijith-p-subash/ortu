@@ -1,0 +1,90 @@
+name: "native build"
+
+# Builds the native (Rune) app, on pushes to main that touch it or by hand. It
+# never touches the Tauri release workflow. The files go to the rolling `native`
+# release, which install.sh downloads from; on a manual run, clear `release_tag`
+# to keep them only as workflow artifacts.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/native.yml"
+      - "experiments/rune-popup/**"
+      - "crates/ortu-core/**"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the files to (created if missing); empty keeps artifacts only"
+        required: false
+        default: "native"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: ortu-native-linux-x86_64
+          - os: macos-15
+            asset: ortu-native-macos-aarch64
+            # GitHub's arm64 macOS runners are often short of capacity and cancel
+            # the job from the queue. Retry just that job: gh run rerun <id> --failed
+            optional: true
+          - os: windows-latest
+            asset: ortu-native-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional == true }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/rune-popup
+      - name: test
+        # The UI tests need a real display and system dialogs: on Windows (new) and on
+        # the headless macOS runner their failures are reported but do not stop the build.
+        continue-on-error: ${{ runner.os != 'Linux' }}
+        working-directory: experiments/rune-popup
+        run: cargo test --release
+      - name: build
+        working-directory: experiments/rune-popup
+        run: cargo build --release
+      - name: sign ad hoc (macOS)
+        if: runner.os == 'macOS'
+        run: codesign --force --sign - experiments/rune-popup/target/release/ortu
+      - name: collect
+        shell: bash
+        run: |
+          bin=experiments/rune-popup/target/release/ortu
+          [ "$RUNNER_OS" = "Windows" ] && bin="$bin.exe"
+          cp "$bin" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  # One job attaches everything, so the builds do not race to create the release.
+  publish:
+    needs: build
+    if: ${{ always() && (github.event_name == 'push' || inputs.release_tag != '') }}
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event_name == 'push' && 'native' || inputs.release_tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ortu-native-*
+          merge-multiple: true
+          path: dist
+      - name: attach to the release
+        run: |
+          ls -l dist
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --title "Native build (rolling)" --notes "Latest native build, replaced on every run. Installed by install.sh."
+          gh release upload "$TAG" dist/* --clobber

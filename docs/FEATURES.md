@@ -63,7 +63,7 @@ See [SHORTCUTS.md](SHORTCUTS.md) for the exact keys.
   SSH keys, JWTs, env vars, etc.).
 - **Auto-mask.** When enabled, detected secrets are masked in the UI and
   **encrypted at rest** with AES‑256‑GCM. Reveal them on demand.
-- **Skip confidential copies (macOS).** Copies that password managers mark as
+- **Skip confidential copies.** Copies that password managers mark as
   confidential or temporary are never recorded. On by default.
 - **Local-only.** Nothing is uploaded; there is no telemetry.
 
@@ -100,7 +100,16 @@ Pinned items and items in a user group are **always** kept. See
 ## System integration
 
 - **Global hotkeys** — open popup, copy-to-stack, paste-next; all rebindable.
-- **Auto-start on login.**
+- **Secure groups.** The lock button on a group encrypts its text entries
+  (AES-256-GCM) and keeps them out of history, search and the type filters. Copying
+  one of those texts again does not record it. The key is a file next to the
+  database, readable only by your user: it protects the database and backups, not
+  against someone using your session. Backups can only be read with that key. A
+  clear copy that you pinned or put in another group is left as it is.
+- **Hide grouped entries** (optional). History and its search show only entries
+  in none of your groups; each group keeps and searches its own.
+- **Auto-start on login.** On by default; **Start at login** in Settings removes
+  the startup entry.
 - **Tray icon** with show/quit.
 - **Update notices** in both windows when a new GitHub release lands, linking to
   the installer for your platform.

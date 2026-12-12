@@ -31,6 +31,12 @@ export function getKeyLabels(platform: string): KeyLabels {
 	};
 }
 
+/** Whether the event is that letter, also with Caps Lock on, which reports it in
+ *  upper case. Shift alone still does not count. */
+export function isLetter(e: { key: string; shiftKey: boolean }, letter: string): boolean {
+	return e.key === letter || (!e.shiftKey && e.key === letter.toUpperCase());
+}
+
 /** Join modifier + key the OS-native way: "⌘C" on macOS, "Ctrl+C" elsewhere. */
 export function combo(platform: string, ...parts: string[]): string {
 	return parts.join(isMacPlatform(platform) ? "" : "+");

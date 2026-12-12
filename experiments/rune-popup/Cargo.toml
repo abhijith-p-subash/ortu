@@ -1,0 +1,36 @@
+[package]
+name = "ortu-rune-popup"
+version = "2.3.0-dev"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "ortu"
+path = "src/main.rs"
+
+# Experiment only: kept out of the Ortu build.
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b", features = ["native-file-dialog"] }
+ortu-core = { path = "../../crates/ortu-core" }
+# Both already built for ortu-core: tray icon pixels and file entry paths.
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+chrono = "0.4"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "942268e75f81feaefca70b8890eaab377307d29b" }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

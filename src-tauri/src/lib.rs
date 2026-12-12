@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
-use sysinfo::System;
 use tauri::Emitter;
 use tauri::Manager;
 use tauri::menu::{Menu, MenuItem};
@@ -138,10 +137,19 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
 
-    #[cfg(not(target_os = "windows"))]
+    // Registered first so a second launch hands over its arguments and exits
+    // before doing anything else.
+    #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if wants_popup(args) {
+                // Off the event thread: building a WebView from inside a window
+                // message handler can deadlock on Windows.
+                let app = app.clone();
+                thread::spawn(move || toggle_popup(&app));
+            } else {
+                show_main_window(app);
+            }
         }));
     }
 
@@ -200,8 +208,9 @@ pub fn run() {
 
             // ---------------- ARGUMENT CHECK (AUTOSTART VS MANUAL) ----------------
             let is_hidden = autostart::launched_hidden();
+            let open_popup = wants_popup(std::env::args());
 
-            if is_hidden {
+            if is_hidden || open_popup {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -211,7 +220,7 @@ pub fn run() {
 
             // ---------------- DB INIT ----------------
             startup_trace("setup: db init start");
-            let db = match ClipboardDB::new(app.handle()) {
+            let db = match db::open(app.handle()) {
                 Ok(db) => {
                     startup_trace("setup: db init ok");
                     db
@@ -221,7 +230,7 @@ pub fn run() {
                     return Err(e.into());
                 }
             };
-            let boot_session_id = current_boot_session_id();
+            let boot_session_id = ortu_core::boot::boot_session_id();
             match db.clear_ephemeral_on_boot_change(&boot_session_id) {
                 Ok(_) => startup_trace("setup: boot cleanup ok"),
                 Err(e) => {
@@ -247,6 +256,11 @@ pub fn run() {
                 .as_deref()
                 == Some("1");
             app.manage(CapturePaused(Arc::new(AtomicBool::new(initially_paused))));
+
+            // Finishes any encryption a previous run could not complete.
+            if let Err(e) = commands::seal_secure_groups(app.handle()) {
+                log::error!("Could not encrypt secure groups: {e}");
+            }
 
             // ---------------- GLOBAL SHORTCUT REGISTRATION ----------------
             let failed = register_global_shortcuts(app.handle());
@@ -336,6 +350,12 @@ pub fn run() {
             // gone stale — see the `autostart` module docs.
             autostart::sync(app.handle());
 
+            // `ortu --popup` with no instance running: open it now that the
+            // state it reads is managed.
+            if open_popup {
+                toggle_popup(app.handle());
+            }
+
             startup_trace("setup: completed");
             Ok(())
         })
@@ -357,10 +377,15 @@ pub fn run() {
             commands::paste_item,
             commands::copy_item_to_clipboard,
             commands::get_image_thumbnail,
+            commands::get_image,
+            commands::reset_popup_size,
             commands::get_file_thumbnail,
             commands::set_item_sensitive,
             commands::reveal_item,
             commands::get_setting,
+            commands::get_secure_groups,
+            commands::get_sidebar_counts,
+            commands::set_group_secure,
             commands::set_setting,
             commands::get_shortcuts,
             commands::get_default_shortcuts,
@@ -437,18 +462,17 @@ fn install_panic_hook() {
 
 #[cfg(target_os = "windows")]
 fn configure_windows_webview2() {
-    // Force a writable user-data folder and disable GPU acceleration to avoid
-    // intermittent native WebView2 startup crashes on some Windows systems.
-    // Use a per-process profile dir to avoid lock/contention crashes on rapid relaunches.
-    let pid = std::process::id();
-    let data_dir = std::env::temp_dir()
-        .join("ortu")
-        .join("webview2-data")
-        .join(format!("pid-{}", pid));
-    let _ = fs::create_dir_all(&data_dir);
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data_dir);
+    // Disable GPU acceleration to avoid intermittent native WebView2 startup
+    // crashes on some Windows systems. The user-data folder is left at Tauri's
+    // default (under %LOCALAPPDATA%) so localStorage survives restarts.
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu");
-    startup_trace(&format!("run: windows webview2 configured (pid={})", pid));
+
+    // Earlier versions made one throwaway profile per process in the temp folder.
+    let old_profiles = std::env::temp_dir().join("ortu").join("webview2-data");
+    thread::spawn(move || {
+        let _ = fs::remove_dir_all(old_profiles);
+    });
+    startup_trace("run: windows webview2 configured");
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -480,11 +504,6 @@ pub(crate) fn startup_trace(message: &str) {
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(file, "[{}] {}", now, message);
     }
-}
-
-fn current_boot_session_id() -> String {
-    // Stable across app restarts, changes on OS reboot.
-    format!("{}", System::boot_time())
 }
 
 /// Paints the main window's native titlebar to match the active UI theme so the
@@ -616,6 +635,14 @@ fn current_titlebar_dark(app: &tauri::AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+/// `ortu --popup` toggles the quick-access popup. This is how compositors without
+/// app-registered global shortcuts (niri and other Wayland ones) reach it.
+const POPUP_FLAG: &str = "--popup";
+
+fn wants_popup(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|arg| arg == POPUP_FLAG)
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         apply_main_titlebar_color(&window, current_titlebar_dark(app));
@@ -625,30 +652,87 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+const POPUP_MIN_SIZE: (f64, f64) = (400.0, 300.0);
+
+/// Logical size to open the popup at, from the saved `WIDTHxHEIGHT`.
+fn popup_size(saved: Option<&str>) -> (f64, f64) {
+    saved
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
+        .map(|(w, h)| {
+            (
+                w.clamp(POPUP_MIN_SIZE.0, 2000.0),
+                h.clamp(POPUP_MIN_SIZE.1, 1600.0),
+            )
+        })
+        .unwrap_or((550.0, 450.0))
+}
+
+/// Puts the popup back at its default size, centered.
+pub(crate) fn reset_popup_size(app: &tauri::AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("popup") else {
+        return Ok(());
+    };
+    let (width, height) = popup_size(None);
+    let size = tauri::LogicalSize::new(width, height);
+    let fail = |e: tauri::Error| e.to_string();
+
+    // GTK on Wayland ignores a plain resize once the compositor has sized the
+    // window, so pin both limits to the default for a moment.
+    #[cfg(target_os = "linux")]
+    {
+        window.set_min_size(Some(size)).map_err(fail)?;
+        window.set_max_size(Some(size)).map_err(fail)?;
+        let w = window.clone();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(200));
+            let _ = w.set_max_size(None::<tauri::LogicalSize<f64>>);
+            let (min_width, min_height) = POPUP_MIN_SIZE;
+            let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_width, min_height)));
+        });
+    }
+
+    window.set_size(size).map_err(fail)?;
+    let scale = window.scale_factor().map_err(fail)?;
+    center_popup_sized(app, &window, size.to_physical(scale));
+    Ok(())
+}
+
+/// Remembers the size the user left the popup at.
+fn save_popup_size(window: &tauri::WebviewWindow) {
+    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        return;
+    };
+    let size = size.to_logical::<f64>(scale);
+    let value = format!("{}x{}", size.width.round(), size.height.round());
+    let _ = window
+        .state::<ClipboardDB>()
+        .set_setting("popup_size", &value);
+}
+
 fn ensure_popup_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window("popup") {
         return Some(window);
     }
 
+    let saved = app.state::<ClipboardDB>().get_setting("popup_size").ok().flatten();
+    let (width, height) = popup_size(saved.as_deref());
+
     let mut builder = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("/popup".into()))
         .title("Ortu Quick Access")
-        .inner_size(550.0, 450.0)
-        .resizable(false)
+        .inner_size(width, height)
+        .min_inner_size(POPUP_MIN_SIZE.0, POPUP_MIN_SIZE.1)
+        .resizable(true)
         .decorations(false)
         .visible(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(true);
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        builder = builder.transparent(true);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        builder = builder.transparent(false);
-    }
+    // Only macOS composites a transparent popup reliably. With WebKitGTK's
+    // DMA-BUF renderer disabled (see configure_linux_webkit) a transparent
+    // window on Wayland only paints the regions that change.
+    builder = builder.transparent(cfg!(target_os = "macos"));
 
     let window = match builder.build() {
         Ok(window) => window,
@@ -669,6 +753,7 @@ fn ensure_popup_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
             api.prevent_close();
             let _ = w.hide();
         } else if let tauri::WindowEvent::Focused(false) = e {
+            save_popup_size(&w);
             let _ = w.hide();
         }
     });
@@ -760,10 +845,22 @@ fn popup_monitor(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Optio
 /// then only ever re-centered on itself, so on a multi-monitor desk it stayed on
 /// the primary screen no matter which one the hotkey was pressed from (#21).
 fn center_popup(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    if let Ok(size) = window.outer_size() {
+        center_popup_sized(app, window, size);
+    }
+}
+
+/// Centers the popup as if it measured `size`, in physical pixels of the screen
+/// it is on. Needed right after a resize, which macOS applies later.
+fn center_popup_sized(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    size: tauri::PhysicalSize<u32>,
+) {
     let Some(monitor) = popup_monitor(app, window) else {
         return;
     };
-    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else {
+    let Ok(scale) = window.scale_factor() else {
         return;
     };
 
@@ -847,7 +944,7 @@ fn show_popup(app: &tauri::AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-fn get_frontmost_app_bundle_id_macos() -> Option<String> {
+pub(crate) fn get_frontmost_app_bundle_id_macos() -> Option<String> {
     unsafe {
         let ws: id = msg_send![class!(NSWorkspace), sharedWorkspace];
         if ws == nil {
@@ -867,96 +964,6 @@ fn get_frontmost_app_bundle_id_macos() -> Option<String> {
         }
         Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
     }
-}
-
-/// Reads file paths currently on the clipboard (macOS). Returns None when the
-/// clipboard holds no file selection.
-#[cfg(target_os = "macos")]
-pub(crate) fn read_clipboard_file_paths() -> Option<Vec<String>> {
-    unsafe {
-        let pool: id = msg_send![class!(NSAutoreleasePool), new];
-        let result = (|| {
-            let pb: id = msg_send![class!(NSPasteboard), generalPasteboard];
-            if pb == nil {
-                return None;
-            }
-            let cflag = std::ffi::CString::new("NSFilenamesPboardType").ok()?;
-            let ftype: id = msg_send![class!(NSString), stringWithUTF8String: cflag.as_ptr()];
-            let plist: id = msg_send![pb, propertyListForType: ftype];
-            if plist == nil {
-                return None;
-            }
-            let count: usize = msg_send![plist, count];
-            if count == 0 {
-                return None;
-            }
-            let mut paths = Vec::with_capacity(count);
-            for i in 0..count {
-                let s: id = msg_send![plist, objectAtIndex: i];
-                if s == nil {
-                    continue;
-                }
-                let ptr: *const c_char = msg_send![s, UTF8String];
-                if ptr.is_null() {
-                    continue;
-                }
-                paths.push(CStr::from_ptr(ptr).to_string_lossy().into_owned());
-            }
-            if paths.is_empty() {
-                None
-            } else {
-                Some(paths)
-            }
-        })();
-        let _: () = msg_send![pool, drain];
-        result
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn read_clipboard_file_paths() -> Option<Vec<String>> {
-    None
-}
-
-/// Writes the given file paths to the clipboard as file URLs (macOS), so a
-/// subsequent paste in Finder or other apps pastes the actual files.
-#[cfg(target_os = "macos")]
-pub(crate) fn write_clipboard_file_paths(paths: &[String]) -> bool {
-    unsafe {
-        let pool: id = msg_send![class!(NSAutoreleasePool), new];
-        let ok = (|| {
-            let pb: id = msg_send![class!(NSPasteboard), generalPasteboard];
-            if pb == nil {
-                return false;
-            }
-            let _: () = msg_send![pb, clearContents];
-            let array: id = msg_send![class!(NSMutableArray), array];
-            for p in paths {
-                let cstr = match std::ffi::CString::new(p.as_str()) {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                };
-                let ns_path: id = msg_send![class!(NSString), stringWithUTF8String: cstr.as_ptr()];
-                let url: id = msg_send![class!(NSURL), fileURLWithPath: ns_path];
-                if url != nil {
-                    let _: () = msg_send![array, addObject: url];
-                }
-            }
-            let count: usize = msg_send![array, count];
-            if count == 0 {
-                return false;
-            }
-            let wrote: bool = msg_send![pb, writeObjects: array];
-            wrote
-        })();
-        let _: () = msg_send![pool, drain];
-        ok
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn write_clipboard_file_paths(_paths: &[String]) -> bool {
-    false
 }
 
 #[cfg(test)]
@@ -990,5 +997,32 @@ mod popup_position_tests {
     fn treats_a_bogus_scale_factor_as_1x() {
         let placed = centered_in_work_area((0, 0), (1920, 1080), (550, 450), 0.0, 1.0);
         assert_eq!(placed, (685, 315));
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::wants_popup;
+
+    #[test]
+    fn only_the_popup_flag_asks_for_the_popup() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert!(wants_popup(args(&["ortu", "--popup"])));
+        assert!(!wants_popup(args(&["ortu"])));
+        assert!(!wants_popup(args(&["ortu", "--hidden"])));
+    }
+}
+
+#[cfg(test)]
+mod popup_size_tests {
+    use super::popup_size;
+
+    #[test]
+    fn the_popup_reopens_at_the_saved_size_within_sane_limits() {
+        assert_eq!(popup_size(Some("800x600")), (800.0, 600.0));
+        assert_eq!(popup_size(None), (550.0, 450.0));
+        assert_eq!(popup_size(Some("garbage")), (550.0, 450.0));
+        assert_eq!(popup_size(Some("10x10")), (400.0, 300.0));
+        assert_eq!(popup_size(Some("99999x99999")), (2000.0, 1600.0));
     }
 }

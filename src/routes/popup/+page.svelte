@@ -6,10 +6,13 @@
   import { buildSearchQuery, clipPreview } from "$lib/filters";
   import { applyTheme, getStoredTheme } from "$lib/theme";
   import { platform } from "@tauri-apps/plugin-os";
-  import { getNamedShortcuts, prettyAccelerator } from "$lib/shortcuts";
+  import { getNamedShortcuts, isLetter, prettyAccelerator } from "$lib/shortcuts";
   import { showToast } from "$lib/toast";
   import { getAvailableUpdate, downloadUpdate, dismissUpdate, isUpdateDismissed } from "$lib/updater";
   import Toaster from "$lib/Toaster.svelte";
+  import ConfirmDialog from "$lib/ConfirmDialog.svelte";
+  import ClipPreview from "$lib/ClipPreview.svelte";
+  import { jumpTarget, needsDeleteConfirm, pageSize, dropRepeat } from "$lib/list";
   import "../../app.css";
 
   let history = $state<ClipboardItem[]>([]);
@@ -140,6 +143,16 @@
     }
   }
 
+  async function copyOnly(item: ClipboardItem) {
+    try {
+      hoverPreview = null;
+      await invoke("copy_item_to_clipboard", { id: item.id });
+      await invoke("close_window", { label: "popup" });
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function addToGroup(itemId: number, groupName: string) {
     await invoke("add_to_group", { itemId, groupName });
     showGroupSelector = null;
@@ -159,10 +172,25 @@
     await loadData();
   }
 
-  async function deleteItem(item: ClipboardItem) {
-    if (!item) return;
+  let pendingDelete = $state<ClipboardItem | null>(null);
+  let previewItem = $state<ClipboardItem | null>(null);
+
+  async function removeItem(item: ClipboardItem) {
     await invoke("delete_entry", { id: item.id });
     await loadData();
+  }
+
+  async function deleteItem(item: ClipboardItem) {
+    if (!item) return;
+    hoverPreview = null;
+    if (needsDeleteConfirm(item, categories)) pendingDelete = item;
+    else await removeItem(item);
+  }
+
+  function openPreview(item: ClipboardItem | undefined) {
+    if (!item) return;
+    hoverPreview = null;
+    previewItem = item;
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -175,17 +203,51 @@
       return;
     }
 
+    if ((e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      invoke("reset_popup_size");
+      return;
+    }
+
+    const catsShown = currentCategory ? 0 : filteredCategories.length;
+    // Copy without pasting. Text selected in an input keeps the native copy.
+    if (isLetter(e, "c") && (e.metaKey || e.ctrlKey) && showGroupSelector === null) {
+      const input = e.target instanceof HTMLInputElement ? e.target : null;
+      if (input && input.selectionStart !== input.selectionEnd) return;
+      e.preventDefault();
+      const item = history[selectedIndex - catsShown];
+      if (item) copyOnly(item);
+      return;
+    }
+
+    const jump = showGroupSelector === null
+      ? jumpTarget(e.key, selectedIndex, history.length + catsShown, pageSize(container))
+      : null;
+    if (jump !== null) {
+      e.preventDefault();
+      selectedIndex = jump;
+      scrollIntoView();
+      return;
+    }
+    if (isLetter(e, "l") && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      openPreview(history[selectedIndex - catsShown]);
+      return;
+    }
+
     if (e.key === "Escape") {
       if (showGroupSelector !== null) { showGroupSelector = null; }
       else if (currentCategory) { currentCategory = null; }
       else { hoverPreview = null; invoke("close_window", { label: "popup" }); }
-    } else if (e.key === "ArrowDown") {
+    } else if (e.key === "ArrowDown" || (e.ctrlKey && isLetter(e, "j"))) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex + 1) % (total || 1);
       scrollIntoView();
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && isLetter(e, "k"))) {
       e.preventDefault();
+      if (dropRepeat(e)) return;
       const total = history.length + (currentCategory ? 0 : filteredCategories.length);
       selectedIndex = (selectedIndex - 1 + (total || 1)) % (total || 1);
       scrollIntoView();
@@ -203,13 +265,13 @@
     } else if (e.key === "Delete" || (e.metaKey && e.key === "Backspace")) {
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];
-      if (item) deleteItem(item);
-    } else if (e.key === "p" && (e.metaKey || e.ctrlKey)) {
+      if (item) { e.preventDefault(); deleteItem(item); }
+    } else if (isLetter(e, "p") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];
       if (item) togglePermanent(item);
-    } else if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+    } else if (isLetter(e, "s") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       const catsCount = currentCategory ? 0 : filteredCategories.length;
       const item = history[selectedIndex - catsCount];
@@ -284,7 +346,7 @@
         void loadUpdateNotice(); // fire-and-forget: opening the popup must never wait on the network
         const unFocus = await listen("tauri://focus", () => {
           applyTheme(getStoredTheme()); // pick up theme changes made in the main window
-          currentCategory = null; searchQuery = ""; selectedIndex = 0; hoverPreview = null;
+          currentCategory = null; searchQuery = ""; selectedIndex = 0; hoverPreview = null; previewItem = null;
           loadData();
           void loadUpdateNotice(); // picks up a check the main window already paid for
           tick().then(() => {
@@ -334,7 +396,7 @@
       <!-- Breadcrumb chip -->
       <button
         onclick={() => (currentCategory = null)}
-        class="flex items-center gap-1.5 shrink-0 h-6 px-2.5 rounded-full bg-[#AEB291]/[0.12] border border-[#AEB291]/[0.2] text-[11px] font-medium text-[#AEB291] hover:bg-[#AEB291]/[0.18] transition-colors"
+        class="flex items-center gap-1.5 shrink-0 h-6 px-2.5 rounded-full bg-highlight/[0.12] border border-highlight/[0.2] text-[11px] font-medium text-highlight hover:bg-highlight/[0.18] transition-colors"
       >
         <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="15 18 9 12 15 6"/></svg>
         {currentCategory}
@@ -368,23 +430,23 @@
 
   <!-- ── Paste stack banner ───────────────────────── -->
   {#if stackCount > 0}
-    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-[#FF8A3D]/[0.08] border-b border-[#FF8A3D]/[0.15] shrink-0">
-      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[#FF8A3D] shrink-0"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-accent/[0.08] border-b border-accent/[0.15] shrink-0">
+      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-accent shrink-0"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
       <span class="text-[11px] text-fg/65 flex-1 min-w-0 truncate">
-        <span class="font-semibold text-[#FF8A3D]">{stackCount}</span> in paste stack · <kbd class="kbd px-1 py-0.5 text-[9px]">{pasteStackLabel}</kbd> to paste next
+        <span class="font-semibold text-accent">{stackCount}</span> in paste stack · <kbd class="kbd px-1 py-0.5 text-[9px]">{pasteStackLabel}</kbd> to paste next
       </span>
-      <button onclick={clearStack} class="text-[10px] text-fg/40 hover:text-[#FF8A3D] transition-colors shrink-0">Clear</button>
+      <button onclick={clearStack} class="text-[10px] text-fg/40 hover:text-accent transition-colors shrink-0">Clear</button>
     </div>
   {/if}
 
   <!-- ── Update notice ────────────────────────────── -->
   {#if updateVersion}
-    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-[#AEB291]/[0.08] border-b border-[#AEB291]/[0.15] shrink-0">
-      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[#AEB291] shrink-0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+    <div class="flex items-center gap-2 px-3.5 py-1.5 bg-highlight/[0.08] border-b border-highlight/[0.15] shrink-0">
+      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-highlight shrink-0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       <span class="text-[11px] text-fg/65 flex-1 min-w-0 truncate">
-        Ortu <span class="font-semibold text-[#AEB291]">v{updateVersion}</span> is available
+        Ortu <span class="font-semibold text-highlight">v{updateVersion}</span> is available
       </span>
-      <button onclick={openUpdateDownload} class="text-[10px] font-semibold text-[#AEB291] hover:text-fg transition-colors shrink-0">Download</button>
+      <button onclick={openUpdateDownload} class="text-[10px] font-semibold text-highlight hover:text-fg transition-colors shrink-0">Download</button>
       <button onclick={dismissUpdateNotice} aria-label="Dismiss update notice" class="text-fg/25 hover:text-fg/60 transition-colors shrink-0">
         <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
@@ -405,10 +467,10 @@
           role="button" tabindex="0" data-index={i}
         >
           {#if i === selectedIndex}
-            <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-5 bg-[#FF8A3D] rounded-r-full" aria-hidden="true"></div>
+            <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-5 bg-accent rounded-r-full" aria-hidden="true"></div>
           {/if}
           <div class="flex items-center gap-2.5 min-w-0">
-            <div class="w-[22px] h-[22px] flex items-center justify-center rounded-lg bg-[#FF8A3D]/[0.1] text-[#FF8A3D]/60 shrink-0">
+            <div class="w-[22px] h-[22px] flex items-center justify-center rounded-lg bg-accent/[0.1] text-accent/60 shrink-0">
               <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
               </svg>
@@ -428,8 +490,9 @@
       <div
         class="relative flex items-center gap-2.5 px-3 py-[8px] rounded-xl cursor-default transition-all duration-100 group
           {isSelected ? 'bg-overlay/[0.08]' : 'hover:bg-overlay/[0.04]'}"
-        style="{isSelected ? 'box-shadow: inset 0 0 0 1px rgba(255,138,61,0.15)' : ''}"
+        style="{isSelected ? 'box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.15)' : ''}"
         onclick={() => copyAndPaste(item)}
+        oncontextmenu={(e) => { e.preventDefault(); openPreview(item); }}
         onmouseenter={(e) => handleItemHoverStart(e, item)}
         onmousemove={(e) => handleItemHoverMove(e, item)}
         onmouseleave={() => handleItemHoverEnd(item)}
@@ -438,7 +501,7 @@
       >
         <!-- Left accent: orange when selected, type color otherwise -->
         {#if isSelected}
-          <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-6 bg-gradient-to-b from-[#FF8A3D] to-[#ff6b1a] rounded-r-full" aria-hidden="true"></div>
+          <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-6 bg-gradient-to-b from-accent to-accent/80 rounded-r-full" aria-hidden="true"></div>
         {:else if item.is_permanent}
           <div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-4 bg-amber-400/40 rounded-r-full" aria-hidden="true"></div>
         {:else if itemUrl}
@@ -467,7 +530,7 @@
                   {#if isImagePath(f) && fileThumbCache[f]}
                     <img src={fileThumbCache[f]} alt="" class="{isSelected ? 'h-11 w-11' : 'h-9 w-9'} rounded-md object-cover border border-overlay/[0.1] shrink-0 bg-black/20" />
                   {:else}
-                    <span class="flex items-center justify-center {isSelected ? 'h-11 w-11' : 'h-9 w-9'} rounded-md bg-overlay/[0.06] border border-overlay/[0.1] text-[9px] font-bold uppercase tracking-wide text-[#AEB291]/85 shrink-0">{fileExt(f)}</span>
+                    <span class="flex items-center justify-center {isSelected ? 'h-11 w-11' : 'h-9 w-9'} rounded-md bg-overlay/[0.06] border border-overlay/[0.1] text-[9px] font-bold uppercase tracking-wide text-highlight/85 shrink-0">{fileExt(f)}</span>
                   {/if}
                   <span class="text-[13px] text-fg/65 truncate">{baseName(f)}</span>
                 </div>
@@ -477,7 +540,7 @@
             <!-- Sensitive: masked; pasting still works (decrypts on copy) -->
             <div class="flex items-center gap-2 min-w-0">
               {#if item.description}
-                <span class="text-[10px] font-semibold text-[#AEB291]/60 shrink-0 tracking-tight">{item.description}</span>
+                <span class="text-[10px] font-semibold text-highlight/60 shrink-0 tracking-tight">{item.description}</span>
                 <span class="text-fg/18 text-[10px] shrink-0">·</span>
               {/if}
               <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-amber-400/60 shrink-0"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -486,7 +549,7 @@
           {:else if isSelected}
             <!-- Expanded: description on its own line, content up to 3 lines -->
             {#if item.description}
-              <p class="text-[10px] font-semibold text-[#AEB291]/70 truncate mb-0.5 tracking-tight">{item.description}</p>
+              <p class="text-[10px] font-semibold text-highlight/70 truncate mb-0.5 tracking-tight">{item.description}</p>
             {/if}
             <p class="text-[13px] text-fg/75 leading-snug break-words line-clamp-3 whitespace-pre-wrap">
               {clipPreview(item.raw_content, item.content_type)}
@@ -495,10 +558,10 @@
             <!-- Compact: description · content on one line -->
             <div class="flex items-baseline gap-1.5 min-w-0">
               {#if item.description}
-                <span class="text-[10px] font-semibold text-[#AEB291]/60 shrink-0 tracking-tight">{item.description}</span>
+                <span class="text-[10px] font-semibold text-highlight/60 shrink-0 tracking-tight">{item.description}</span>
                 <span class="text-fg/18 text-[10px] shrink-0">·</span>
               {:else if itemUrl}
-                <span class="text-[10px] font-semibold text-[#AEB291]/55 shrink-0 tracking-tight">{itemUrl}</span>
+                <span class="text-[10px] font-semibold text-highlight/55 shrink-0 tracking-tight">{itemUrl}</span>
                 <span class="text-fg/18 text-[10px] shrink-0">·</span>
               {/if}
               <span class="text-[13px] text-fg/55 truncate leading-snug">{clipPreview(item.raw_content, item.content_type)}</span>
@@ -511,7 +574,7 @@
           <button
             onclick={(e) => { e.stopPropagation(); addToStack(item); }}
             title="Add to paste stack ({namedShortcuts.addToStack})"
-            class="p-1 rounded-lg transition-all text-fg/20 opacity-0 group-hover:opacity-100 hover:text-[#FF8A3D] hover:bg-overlay/[0.06]"
+            class="p-1 rounded-lg transition-all text-fg/20 opacity-0 group-hover:opacity-100 hover:text-accent hover:bg-overlay/[0.06]"
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           </button>
@@ -534,7 +597,7 @@
           </button>
           <button
             onclick={(e) => { e.stopPropagation(); deleteItem(item); }}
-            class="p-1 opacity-0 group-hover:opacity-100 hover:bg-[#FF8A3D]/[0.08] rounded-lg transition-all text-fg/25 hover:text-[#FF8A3D]/60"
+            class="p-1 opacity-0 group-hover:opacity-100 hover:bg-accent/[0.08] rounded-lg transition-all text-fg/25 hover:text-accent/60"
             title="Delete"
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -574,7 +637,7 @@
               onclick={() => addToGroup(showGroupSelector!, cat)}
               class="w-full text-left px-3 py-2 text-[12px] hover:bg-overlay/[0.05] rounded-xl transition-colors flex items-center gap-2 text-fg/40 hover:text-fg/80"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 text-[#FF8A3D]/40 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 text-accent/40 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
               </svg>
               {cat}
@@ -586,11 +649,28 @@
             class="w-full bg-overlay/[0.04] border border-overlay/[0.07] rounded-lg px-2.5 py-1.5 text-[12px] text-fg/60 placeholder:text-fg/20 focus:outline-none focus:border-overlay/[0.12] mb-1.5"
             onkeydown={(e) => e.key === "Enter" && createAndAddToGroup(showGroupSelector!)} />
           <button onclick={() => createAndAddToGroup(showGroupSelector!)}
-            class="w-full bg-[#AEB291]/70 hover:bg-[#AEB291]/90 text-black text-[11px] font-semibold py-1.5 rounded-lg transition-colors">
+            class="w-full bg-highlight/70 hover:bg-highlight/90 text-accent-fg text-[11px] font-semibold py-1.5 rounded-lg transition-colors">
             Create & Save
           </button>
         </div>
       </div>
+    </div>
+  {/if}
+
+  {#if previewItem}
+    <div class="absolute inset-0 z-[60]">
+      <ClipPreview item={previewItem} useLabel="paste"
+        onUse={() => { const item = previewItem!; previewItem = null; copyAndPaste(item); }}
+        onClose={() => { previewItem = null; searchInput?.focus(); }} />
+    </div>
+  {/if}
+
+  {#if pendingDelete}
+    <div class="absolute inset-0 z-[60]">
+      <ConfirmDialog
+        message={pendingDelete.is_permanent ? "Delete this pinned entry?" : "Delete this grouped entry?"}
+        onConfirm={() => { const item = pendingDelete!; pendingDelete = null; removeItem(item); searchInput?.focus(); }}
+        onCancel={() => { pendingDelete = null; searchInput?.focus(); }} />
     </div>
   {/if}
 
@@ -603,6 +683,10 @@
       <span class="text-[9px] text-fg/35 flex items-center gap-1">
         <kbd class="kbd px-1 py-0.5 text-[8px]">↵</kbd>
         paste
+      </span>
+      <span class="text-[9px] text-fg/35 flex items-center gap-1">
+        <kbd class="kbd px-1 py-0.5 text-[8px]">{currentPlatform === "macos" ? "⌘C" : "ctrl+c"}</kbd>
+        copy
       </span>
       <span class="text-[9px] text-fg/35 flex items-center gap-1">
         <kbd class="kbd px-1 py-0.5 text-[8px]">esc</kbd>
@@ -631,20 +715,24 @@
     border-radius: 14px !important;
   }
 
-  /* ── Windows ──────────────────────────────────────────
-     The Windows popup window is opaque (transparent compositing is
-     unreliable there). A CSS-rounded shell over a square opaque window
-     leaves bare white triangles in the corners. Fix: fill the window
-     edge-to-edge with the solid app background and let DWM round the
-     window itself (see apply_popup_rounded_corners in lib.rs). No CSS
-     rounding ⇒ no white corner gaps. */
+  /* ── Windows and Linux ────────────────────────────────
+     The popup window is opaque there (transparent compositing is
+     unreliable). A CSS-rounded shell over a square opaque window leaves
+     bare triangles in the corners. Fix: fill the window edge-to-edge with
+     the solid app background and let the system round the window (DWM on
+     Windows, see apply_popup_rounded_corners in lib.rs; the compositor on
+     Linux). No CSS rounding ⇒ no corner gaps. */
   :global(html[data-platform="windows"]),
-  :global(html[data-platform="windows"] body) {
+  :global(html[data-platform="windows"] body),
+  :global(html[data-platform="linux"]),
+  :global(html[data-platform="linux"] body) {
     border-radius: 0 !important;
     background: rgb(var(--app)) !important;
   }
-  :global(html[data-platform="windows"]) .popup-shell {
+  :global(html[data-platform="windows"]) .popup-shell,
+  :global(html[data-platform="linux"]) .popup-shell {
     border-radius: 0 !important;
     border-color: transparent !important;
+    background: rgb(var(--app)) !important;
   }
 </style>

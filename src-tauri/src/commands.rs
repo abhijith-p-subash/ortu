@@ -1,10 +1,11 @@
 use crate::db::{ClipboardDB, ClipboardItem, Snippet};
+use ortu_core::files::validate_path;
+use ortu_core::paste::{self, put_text_on_clipboard};
 #[cfg(target_os = "macos")]
 use crate::PopupPasteTarget;
 use crate::PasteStack;
 use base64::Engine as _;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "macos")]
@@ -13,41 +14,14 @@ unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
-fn validate_path(path_str: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(path_str);
-    if !path.is_absolute() {
-        return Err("Path must be absolute".to_string());
-    }
-
-    // Basic protection against sensitive system paths
-    let p_str = path.to_string_lossy();
-    let dangerous_prefixes = [
-        "/etc",
-        "/var",
-        "/bin",
-        "/sbin",
-        "/lib",
-        "/usr/bin",
-        "/usr/sbin",
-        "C:\\Windows",
-        "C:\\Program Files",
-        "C:\\Users\\Public",
-    ];
-
-    for prefix in dangerous_prefixes {
-        if p_str.starts_with(prefix) {
-            return Err(
-                "Access to system directories is restricted for security reasons".to_string(),
-            );
-        }
-    }
-
-    Ok(path)
-}
-
 #[tauri::command]
-pub fn get_history(app: AppHandle, search: Option<String>) -> Result<Vec<ClipboardItem>, String> {
+pub fn get_history(app: AppHandle, search: Option<String>,
+    include_grouped: Option<bool>) -> Result<Vec<ClipboardItem>, String> {
     let db = app.state::<ClipboardDB>();
+    // The newest entry, grouped or not, feeds the snippet clipboard variable.
+    if include_grouped == Some(true) {
+        return db.query_history(search, false, false).map_err(|e| e.to_string());
+    }
     db.get_history(search).map_err(|e| e.to_string())
 }
 
@@ -66,14 +40,41 @@ pub fn toggle_permanent(app: AppHandle, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn set_category(app: AppHandle, id: i64, category: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    db.set_category(id, category).map_err(|e| e.to_string())
+    db.check_fits_group(id, &category)?;
+    db.set_category(id, category).map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
 pub fn add_to_group(app: AppHandle, item_id: i64, group_name: String) -> Result<(), String> {
-    let db = app.state::<ClipboardDB>();
-    db.add_to_group(item_id, group_name)
+    app.state::<ClipboardDB>()
+        .add_to_group_and_seal(item_id, &group_name, || crate::crypto::get_or_create_key(&app))
+}
+
+/// Encrypts whatever has just landed in a secure group.
+pub fn seal_secure_groups(app: &AppHandle) -> Result<(), String> {
+    app.state::<ClipboardDB>()
+        .seal_secure_groups(|| crate::crypto::get_or_create_key(app))
+}
+
+#[tauri::command]
+pub fn get_sidebar_counts(app: AppHandle) -> Result<crate::db::SidebarCounts, String> {
+    app.state::<ClipboardDB>()
+        .sidebar_counts()
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_secure_groups(app: AppHandle) -> Result<Vec<String>, String> {
+    app.state::<ClipboardDB>()
+        .secure_groups()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_group_secure(app: AppHandle, name: String, secure: bool) -> Result<(), String> {
+    app.state::<ClipboardDB>()
+        .set_group_secure_and_seal(&name, secure, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]
@@ -104,7 +105,7 @@ pub fn rename_group(app: AppHandle, old_name: String, new_name: String) -> Resul
 
 #[tauri::command]
 pub async fn export_group(app: AppHandle, name: String, path: String) -> Result<(), String> {
-    let validated_path = validate_path(&path)?;
+    let validated_path = validate_path(path)?;
     let db = app.state::<ClipboardDB>();
     db.export_group(name, validated_path)
         .map_err(|e| e.to_string())
@@ -112,10 +113,11 @@ pub async fn export_group(app: AppHandle, name: String, path: String) -> Result<
 
 #[tauri::command]
 pub async fn import_group(app: AppHandle, name: String, path: String) -> Result<(), String> {
-    let validated_path = validate_path(&path)?;
+    let validated_path = validate_path(path)?;
     let db = app.state::<ClipboardDB>();
     db.import_group(name, validated_path)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    seal_secure_groups(&app)
 }
 
 #[tauri::command]
@@ -124,19 +126,16 @@ pub async fn backup_data(
     path: String,
     groups: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let validated_path = validate_path(&path)?;
-    let db = app.state::<ClipboardDB>();
-    let json = db.get_all_data_json(groups).map_err(|e| e.to_string())?;
-    std::fs::write(validated_path, json).map_err(|e| e.to_string())
+    let validated_path = validate_path(path)?;
+    app.state::<ClipboardDB>()
+        .backup_to_file(&validated_path, groups)
 }
 
 #[tauri::command]
 pub async fn restore_data(app: AppHandle, path: String, mode: String) -> Result<(), String> {
-    let validated_path = validate_path(&path)?;
-    let db = app.state::<ClipboardDB>();
-    let json = std::fs::read_to_string(validated_path).map_err(|e| e.to_string())?;
-    db.restore_from_json(&json, &mode)
-        .map_err(|e| e.to_string())
+    let validated_path = validate_path(path)?;
+    app.state::<ClipboardDB>()
+        .restore_from_file(&validated_path, &mode, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]
@@ -169,176 +168,19 @@ pub fn render_snippet(
     clipboard: Option<String>,
     inputs: Option<std::collections::HashMap<String, String>>,
 ) -> Result<String, String> {
-    let now = chrono::Local::now();
-    let mut s = body;
-
-    // {{input:Label}} — values collected from the user before rendering.
-    if let Some(map) = inputs {
-        for (label, value) in map {
-            s = s.replace(&format!("{{{{input:{}}}}}", label), &value);
-        }
-    }
-
-    // {{date:FORMAT}} — chrono strftime, e.g. {{date:%A, %d %b %Y}}.
-    if let Ok(re) = regex::Regex::new(r"\{\{date:([^}]+)\}\}") {
-        s = re
-            .replace_all(&s, |caps: &regex::Captures| now.format(&caps[1]).to_string())
-            .to_string();
-    }
-
-    // Simple built-in variables.
-    s = s
-        .replace("{{date}}", &now.format("%Y-%m-%d").to_string())
-        .replace("{{time}}", &now.format("%H:%M:%S").to_string())
-        .replace("{{datetime}}", &now.format("%Y-%m-%d %H:%M:%S").to_string())
-        .replace("{{clipboard}}", &clipboard.unwrap_or_default());
-
-    // {{uuid}} — a fresh v4 UUID for each occurrence.
-    while s.contains("{{uuid}}") {
-        s = s.replacen("{{uuid}}", &gen_uuid_v4(), 1);
-    }
-
-    // {{cursor}} is a paste-time marker; not meaningful for copy, so strip it.
-    s = s.replace("{{cursor}}", "");
-
-    Ok(s)
-}
-
-/// Generates a random v4 UUID string.
-fn gen_uuid_v4() -> String {
-    let mut b = [0u8; 16];
-    let _ = getrandom::getrandom(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40; // version 4
-    b[8] = (b[8] & 0x3f) | 0x80; // variant
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    )
+    let clipboard = clipboard.unwrap_or_default();
+    ortu_core::snippets::render(&body, &clipboard, &inputs.unwrap_or_default())
 }
 
 #[tauri::command]
 pub fn transform_content(content: String, transform: String) -> Result<String, String> {
-    let value = match transform.as_str() {
-        "trim" => content.trim().to_string(),
-        "uppercase" => content.to_uppercase(),
-        "lowercase" => content.to_lowercase(),
-        "slugify" => content
-            .trim()
-            .to_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-            .split('-')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-"),
-        "json_pretty" => serde_json::to_string_pretty(
-            &serde_json::from_str::<serde_json::Value>(&content).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
-        "json_minify" => serde_json::to_string(
-            &serde_json::from_str::<serde_json::Value>(&content).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
-        "base64_encode" => base64::engine::general_purpose::STANDARD.encode(content),
-        "base64_decode" => String::from_utf8(
-            base64::engine::general_purpose::STANDARD
-                .decode(content)
-                .map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
-        "url_encode" => urlencoding::encode(&content).to_string(),
-        "url_decode" => urlencoding::decode(&content)
-            .map_err(|e| e.to_string())?
-            .to_string(),
-        _ => return Err("Unknown transform".to_string()),
-    };
-    Ok(value)
+    paste::transform(&content, &transform)
 }
 
 #[tauri::command]
-pub async fn paste_item(_app: AppHandle) -> Result<(), String> {
+pub async fn paste_item(app: AppHandle) -> Result<(), String> {
     tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-    send_paste_shortcut()
-}
-
-/// Force-releases every modifier key. When a synthetic copy/paste is triggered
-/// by a *global hotkey*, the user is usually still physically holding that
-/// hotkey's modifiers (e.g. Alt+Shift from Alt+Shift+V). Without this, the
-/// injected Cmd/Ctrl+V would land as Cmd+Alt+Shift+V and do nothing. Releasing
-/// the keys first clears the OS modifier state so the clean combo registers.
-fn release_held_modifiers(enigo: &mut enigo::Enigo) {
-    use enigo::{Direction, Key, Keyboard};
-    let _ = enigo.key(Key::Shift, Direction::Release);
-    let _ = enigo.key(Key::Alt, Direction::Release);
-    let _ = enigo.key(Key::Control, Direction::Release);
-    let _ = enigo.key(Key::Meta, Direction::Release);
-}
-
-fn send_paste_shortcut() -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-
-    #[cfg(target_os = "macos")]
-    ensure_macos_accessibility_permission()?;
-
-    log::info!("Sending paste shortcut");
-
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-
-    release_held_modifiers(&mut enigo);
-    std::thread::sleep(std::time::Duration::from_millis(40));
-
-    #[cfg(target_os = "macos")]
-    {
-        let _ = enigo.key(Key::Meta, Direction::Press);
-        // Use the fixed macOS virtual keycode for "V" to avoid layout lookup
-        // on a Tokio worker thread, which can trap in release builds.
-        let _ = enigo.key(Key::Other(9), Direction::Click);
-        let _ = enigo.key(Key::Meta, Direction::Release);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-        let _ = enigo.key(Key::Control, Direction::Release);
-    }
-
-    Ok(())
-}
-
-/// Sends the OS "copy" shortcut (Cmd+C on macOS, Ctrl+C elsewhere) to the
-/// frontmost app, so its current selection lands on the system clipboard.
-fn send_copy_shortcut() -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-
-    #[cfg(target_os = "macos")]
-    ensure_macos_accessibility_permission()?;
-
-    log::info!("Sending copy shortcut");
-
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-
-    release_held_modifiers(&mut enigo);
-    std::thread::sleep(std::time::Duration::from_millis(40));
-
-    #[cfg(target_os = "macos")]
-    {
-        let _ = enigo.key(Key::Meta, Direction::Press);
-        // Fixed macOS virtual keycode for "C" (8) — avoids layout lookup on a
-        // worker thread, matching the paste path's use of keycode 9 for "V".
-        let _ = enigo.key(Key::Other(8), Direction::Click);
-        let _ = enigo.key(Key::Meta, Direction::Release);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::Unicode('c'), Direction::Click);
-        let _ = enigo.key(Key::Control, Direction::Release);
-    }
-
-    Ok(())
+    send_paste(&app)
 }
 
 #[cfg(target_os = "macos")]
@@ -358,6 +200,76 @@ fn ensure_macos_accessibility_permission() -> Result<(), String> {
     Err(
         "Ortu needs macOS Accessibility permission to paste into other apps. Enable Ortu in System Settings -> Privacy & Security -> Accessibility, then try again.".to_string(),
     )
+}
+
+/// Polls until `ready`, giving up after `timeout`.
+#[cfg(any(target_os = "macos", test))]
+async fn wait_until(ready: impl Fn() -> bool, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while !ready() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    true
+}
+
+/// Asks AppKit to bring the app forward, without spawning a process.
+#[cfg(target_os = "macos")]
+fn activate_app_natively_macos(bundle_id: &str) {
+    use cocoa::base::id;
+    use objc::runtime::BOOL;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    let Ok(name) = std::ffi::CString::new(bundle_id) else {
+        return;
+    };
+    // NSApplicationActivateIgnoringOtherApps
+    const IGNORING_OTHER_APPS: usize = 1 << 1;
+    unsafe {
+        let pool: id = msg_send![class!(NSAutoreleasePool), new];
+        let name: id = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+        let apps: id = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationsWithBundleIdentifier: name
+        ];
+        let count: usize = msg_send![apps, count];
+        if count > 0 {
+            let app: id = msg_send![apps, objectAtIndex: 0usize];
+            let _: BOOL = msg_send![app, activateWithOptions: IGNORING_OTHER_APPS];
+        }
+        let _: () = msg_send![pool, drain];
+    }
+}
+
+/// Brings the app the popup was opened from back to the front, and returns as
+/// soon as it is there. AppleScript is the fallback if AppKit does not manage.
+#[cfg(target_os = "macos")]
+async fn focus_popup_target_macos(target_bundle_id: Option<&str>) -> Result<(), String> {
+    use std::time::Duration;
+
+    let Some(bundle) = target_bundle_id else {
+        // Nothing to activate: give the hidden popup time to hand focus back.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        return Ok(());
+    };
+    // Polled off the main thread, so each look needs its own autorelease pool.
+    let in_front = || {
+        objc::rc::autoreleasepool(|| {
+            crate::get_frontmost_app_bundle_id_macos().as_deref() == Some(bundle)
+        })
+    };
+
+    activate_app_natively_macos(bundle);
+    if !wait_until(in_front, Duration::from_millis(300)).await {
+        log::warn!("Native activation of {bundle} did not take, using AppleScript");
+        activate_popup_target_macos(Some(bundle))?;
+        wait_until(in_front, Duration::from_millis(450)).await;
+    }
+    // Its key window still has to take the keyboard.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -430,52 +342,8 @@ pub fn open_macos_accessibility_settings() -> Result<(), String> {
 
 #[tauri::command]
 pub fn copy_item_to_clipboard(app: AppHandle, id: i64) -> Result<(), String> {
-    use arboard::Clipboard;
-
     let db = app.state::<ClipboardDB>();
-    let (content_type, raw_content) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-
-    match content_type.as_str() {
-        "image" => {
-            // raw_content is the blob hash; decode the stored PNG back to RGBA.
-            let png = db.get_blob(&raw_content).map_err(|e| e.to_string())?;
-            let rgba = image::load_from_memory(&png)
-                .map_err(|e| e.to_string())?
-                .to_rgba8();
-            let (width, height) = rgba.dimensions();
-            let data = arboard::ImageData {
-                width: width as usize,
-                height: height as usize,
-                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-            };
-            let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-            clipboard.set_image(data).map_err(|e| e.to_string())?;
-        }
-        "files" => {
-            // raw_content is a JSON array of file paths; restore them as file
-            // URLs so paste targets receive the actual files.
-            let paths: Vec<String> =
-                serde_json::from_str(&raw_content).map_err(|e| e.to_string())?;
-            if !crate::write_clipboard_file_paths(&paths) {
-                // Fallback (non-macOS or failure): copy the paths as text.
-                let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-                clipboard.set_text(paths.join("\n")).map_err(|e| e.to_string())?;
-            }
-        }
-        _ => {
-            // Sensitive items are stored encrypted; decrypt before copying.
-            let text = if crate::crypto::is_encrypted(&raw_content) {
-                let key = crate::crypto::get_or_create_key(&app)?;
-                crate::crypto::decrypt(&key, &raw_content)?
-            } else {
-                raw_content
-            };
-            let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-            clipboard.set_text(text).map_err(|e| e.to_string())?;
-        }
-    }
-
-    Ok(())
+    paste::copy_item(&db, id, || crate::crypto::get_or_create_key(&app))
 }
 
 /// Puts arbitrary text on the system clipboard (used by the snippet "use" flow).
@@ -486,32 +354,20 @@ pub fn set_clipboard_text(text: String) -> Result<(), String> {
     clipboard.set_text(text).map_err(|e| e.to_string())
 }
 
-/// Returns the plaintext for stored content, decrypting it if it's a sensitive
-/// (encrypted) item.
-fn resolve_plaintext(app: &AppHandle, raw: &str) -> Result<String, String> {
-    if crate::crypto::is_encrypted(raw) {
-        let key = crate::crypto::get_or_create_key(app)?;
-        crate::crypto::decrypt(&key, raw)
-    } else {
-        Ok(raw.to_string())
-    }
+fn send_paste(app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    ensure_macos_accessibility_permission()?;
+    paste::send_paste_shortcut(&app.state::<ClipboardDB>())
 }
 
 /// Copies a text item to the clipboard after applying a transform
 /// (uppercase, json_pretty, base64_encode, …). Powers "Copy as / paste as".
 #[tauri::command]
 pub fn copy_as(app: AppHandle, id: i64, transform: String) -> Result<(), String> {
-    use arboard::Clipboard;
     let db = app.state::<ClipboardDB>();
-    let (content_type, raw) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-    if content_type != "text" {
-        return Err("Transforms apply to text items only".to_string());
-    }
-    let plain = resolve_plaintext(&app, &raw)?;
-    let out = transform_content(plain, transform)?;
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(out).map_err(|e| e.to_string())?;
-    Ok(())
+    let key = || crate::crypto::get_or_create_key(&app);
+    let (out, secret) = paste::transformed_item(&db, id, &transform, key)?;
+    put_text_on_clipboard(out, secret)
 }
 
 /// Marks an item sensitive (encrypts its content + masks it) or clears the flag
@@ -519,37 +375,14 @@ pub fn copy_as(app: AppHandle, id: i64, transform: String) -> Result<(), String>
 #[tauri::command]
 pub fn set_item_sensitive(app: AppHandle, id: i64, sensitive: bool) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    let (_content_type, raw_content) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-    let key = crate::crypto::get_or_create_key(&app)?;
-
-    if sensitive {
-        if crate::crypto::is_encrypted(&raw_content) {
-            return Ok(()); // already encrypted
-        }
-        let enc = crate::crypto::encrypt(&key, &raw_content)?;
-        db.set_raw_and_sensitive(id, &enc, true).map_err(|e| e.to_string())?;
-    } else {
-        let plain = if crate::crypto::is_encrypted(&raw_content) {
-            crate::crypto::decrypt(&key, &raw_content)?
-        } else {
-            raw_content
-        };
-        db.set_raw_and_sensitive(id, &plain, false).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    db.set_item_sensitive(id, sensitive, || crate::crypto::get_or_create_key(&app))
 }
 
 /// Returns the decrypted plaintext of a sensitive item, for an explicit reveal.
 #[tauri::command]
 pub fn reveal_item(app: AppHandle, id: i64) -> Result<String, String> {
     let db = app.state::<ClipboardDB>();
-    let (_content_type, raw_content) = db.get_item_payload(id).map_err(|e| e.to_string())?;
-    if crate::crypto::is_encrypted(&raw_content) {
-        let key = crate::crypto::get_or_create_key(&app)?;
-        crate::crypto::decrypt(&key, &raw_content)
-    } else {
-        Ok(raw_content)
-    }
+    db.reveal_item(id, || crate::crypto::get_or_create_key(&app))
 }
 
 // ── Global shortcut configuration ───────────────────────────────────────────
@@ -658,7 +491,11 @@ pub fn get_setting(app: AppHandle, key: String) -> Result<Option<String>, String
 #[tauri::command]
 pub fn set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
     let db = app.state::<ClipboardDB>();
-    db.set_setting(&key, &value).map_err(|e| e.to_string())
+    db.set_setting(&key, &value).map_err(|e| e.to_string())?;
+    if key == crate::autostart::SETTING {
+        crate::autostart::sync(&app);
+    }
+    Ok(())
 }
 
 // ── Paste stack (multi-paste queue) ─────────────────────────────────────────
@@ -682,24 +519,23 @@ pub fn stack_add(app: AppHandle, id: i64) -> Result<(), String> {
 /// onto the paste stack. Returns false when nothing usable was copied.
 #[tauri::command]
 pub async fn copy_selection_to_stack(app: AppHandle) -> Result<bool, String> {
-    use arboard::Clipboard;
+    #[cfg(target_os = "macos")]
+    ensure_macos_accessibility_permission()?;
 
-    send_copy_shortcut()?;
-    // Give the foreground app time to write the selection to the clipboard.
-    tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-
-    let text = {
-        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-        clipboard.get_text().map_err(|e| e.to_string())?
-    };
-    if text.trim().is_empty() {
+    // It waits for the foreground app, so keep it off the async workers.
+    let handle = app.clone();
+    let copied = tauri::async_runtime::spawn_blocking(move || {
+        paste::copy_selection(
+            &handle.state::<ClipboardDB>(),
+            |text| crate::clipboard::is_protected(&handle, text),
+            || crate::crypto::get_or_create_key(&handle),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let Some(id) = copied else {
         return Ok(false);
-    }
-
-    // Insert (de-duplicating) so the queued item has a stable history id. The
-    // background listener will also see this content and enrich it with groups.
-    let db = app.state::<ClipboardDB>();
-    let id = db.insert_item(text, None).map_err(|e| e.to_string())?;
+    };
 
     {
         let stack = app.state::<PasteStack>();
@@ -770,7 +606,7 @@ pub async fn paste_next_from_stack(app: AppHandle) -> Result<bool, String> {
     copy_item_to_clipboard(app.clone(), id)?;
     let _ = app.emit("stack-updated", ());
     tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    send_paste_shortcut()?;
+    send_paste(&app)?;
     Ok(true)
 }
 
@@ -784,6 +620,22 @@ pub fn get_image_thumbnail(app: AppHandle, id: i64) -> Result<String, String> {
     }
     let thumb = db.get_blob_thumb(&raw_content).map_err(|e| e.to_string())?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&thumb);
+    Ok(format!("data:image/png;base64,{}", b64))
+}
+
+#[tauri::command]
+pub fn reset_popup_size(app: AppHandle) -> Result<(), String> {
+    crate::reset_popup_size(&app)
+}
+
+/// The whole image as a data URL, for the full preview.
+#[tauri::command]
+pub fn get_image(app: AppHandle, id: i64) -> Result<String, String> {
+    let png = app
+        .state::<ClipboardDB>()
+        .get_item_image(id)
+        .map_err(|e| e.to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
@@ -815,9 +667,14 @@ pub fn get_file_thumbnail(path: String) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn copy_item_and_paste(app: AppHandle, id: i64) -> Result<(), String> {
-    copy_item_to_clipboard(app, id)?;
+    copy_item_to_clipboard(app.clone(), id)?;
     tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    send_paste_shortcut()
+    send_paste(&app)
+}
+
+/// `paste_on_select` setting: on unless explicitly turned off.
+fn paste_on_select_enabled(setting: Option<&str>) -> bool {
+    setting != Some("0")
 }
 
 #[tauri::command]
@@ -832,28 +689,34 @@ pub async fn copy_item_and_paste_from_popup(app: AppHandle, id: i64) -> Result<(
     copy_item_to_clipboard(app.clone(), id)?;
     log::info!("Clipboard payload restored for item {}", id);
 
+    let setting = app
+        .state::<ClipboardDB>()
+        .get_setting("paste_on_select")
+        .map_err(|e| e.to_string())?;
+    if !paste_on_select_enabled(setting.as_deref()) {
+        return Ok(());
+    }
+
     #[cfg(target_os = "macos")]
     {
         let target_bundle = app
             .try_state::<PopupPasteTarget>()
             .and_then(|s| s.0.lock().ok().and_then(|g| g.clone()));
         log::info!("Stored popup target bundle: {:?}", target_bundle);
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-        activate_popup_target_macos(target_bundle.as_deref())?;
-        tokio::time::sleep(tokio::time::Duration::from_millis(450)).await;
-        return send_paste_shortcut();
+        focus_popup_target_macos(target_bundle.as_deref()).await?;
+        return send_paste(&app);
     }
 
     #[cfg(not(target_os = "macos"))]
     {
         tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-        return send_paste_shortcut();
+        return send_paste(&app);
     }
 }
 
 #[tauri::command]
 pub async fn export_all_txt(app: AppHandle, path: String) -> Result<(), String> {
-    let validated_path = validate_path(&path)?;
+    let validated_path = validate_path(path)?;
     let db = app.state::<ClipboardDB>();
     db.export_all_txt(validated_path).map_err(|e| e.to_string())
 }
@@ -866,8 +729,7 @@ pub fn add_manual_item(
     group_name: Option<String>,
 ) -> Result<i64, String> {
     let db = app.state::<ClipboardDB>();
-    db.add_manual_item(content, description, group_name)
-        .map_err(|e| e.to_string())
+    db.add_manual_item_and_seal(content, description, group_name, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]
@@ -877,12 +739,8 @@ pub fn update_item(
     content: String,
     description: Option<String>,
 ) -> Result<(), String> {
-    if content.trim().is_empty() {
-        return Err("Content cannot be empty".to_string());
-    }
     let db = app.state::<ClipboardDB>();
-    db.update_item(id, content, description)
-        .map_err(|e| e.to_string())
+    db.edit_item(id, content, description, || crate::crypto::get_or_create_key(&app))
 }
 
 #[tauri::command]
@@ -918,5 +776,24 @@ mod snippet_tests {
         let uuid = out.split("id=").nth(1).unwrap().split(' ').next().unwrap();
         assert_eq!(uuid.len(), 36, "uuid len: {uuid}");
         assert_eq!(uuid.as_bytes()[14], b'4', "uuid v4: {uuid}");
+    }
+
+    #[test]
+    fn the_popup_pastes_unless_the_setting_turns_it_off() {
+        assert!(super::paste_on_select_enabled(None));
+        assert!(super::paste_on_select_enabled(Some("1")));
+        assert!(!super::paste_on_select_enabled(Some("0")));
+    }
+
+    #[tokio::test]
+    async fn waiting_ends_as_soon_as_ready_or_when_time_runs_out() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let polls = AtomicUsize::new(0);
+        let third = || polls.fetch_add(1, Ordering::SeqCst) == 2;
+        let started = Instant::now();
+        assert!(super::wait_until(third, Duration::from_secs(5)).await);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!super::wait_until(|| false, Duration::from_millis(30)).await);
     }
 }

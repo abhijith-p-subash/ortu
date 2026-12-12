@@ -2,7 +2,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { platform, arch } from "@tauri-apps/plugin-os";
 
-const REPO = "abhijith-p-subash/ortu";
+const REPO = "rafaelameijeiras/ortu";
 
 // How long a release check stays fresh. Both windows share this cache, and the
 // popup opens dozens of times a day, so the TTL is what keeps the hotkey path

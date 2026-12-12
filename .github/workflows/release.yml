@@ -1,16 +1,9 @@
 name: "publish"
 
 on:
-  push:
-    branches:
-      - release
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.editorconfig'
+  # Manual only: the native build is published by native.yml. Run this
+  # workflow by hand to publish the legacy Tauri packages.
+  workflow_dispatch:
 
 jobs:
   publish-tauri:
@@ -39,7 +32,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: install frontend dependencies
         run: npm install
@@ -63,6 +56,16 @@ jobs:
           # was published last.
           tagName: v__VERSION__ # the action replaces __VERSION__ with the app version
           releaseName: "Ortu v__VERSION__"
-          releaseBody: "See [CHANGELOG.md](https://github.com/abhijith-p-subash/ortu/blob/main/CHANGELOG.md) for what changed, and the assets below to download this version."
+          releaseBody: "See [CHANGELOG.md](https://github.com/rafaelameijeiras/ortu/blob/main/CHANGELOG.md) for what changed, and the assets below to download this version."
           releaseDraft: true
           prerelease: false
+
+      # install.sh downloads this: the bare binary, linked to the system libraries.
+      - name: upload Linux binary
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cp src-tauri/target/release/ortu ortu-linux-x86_64
+          gh release upload "v$version" ortu-linux-x86_64 --clobber

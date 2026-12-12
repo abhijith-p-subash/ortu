@@ -1,6 +1,6 @@
 [package]
 name = "Ortu"
-version = "2.1.0"
+version = "2.2.4"
 description = "A fast, local-first, privacy-focused clipboard manager built with Tauri, Rust, and SvelteKit."
 authors = ["Abhijith P Subash"]
 edition = "2021"
@@ -34,13 +34,16 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ortu-core = { path = "../crates/ortu-core" }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
-arboard = "3.6.1"
+# wayland-data-control lets the app write the clipboard on Wayland without a
+# focused window (Linux only; no effect elsewhere).
+arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 regex = "1.12.2"
 chrono = "0.4.42"
 tauri-plugin-global-shortcut = "2.3.1"
@@ -54,21 +57,19 @@ tauri-plugin-process = "2"
 # Only time::sleep is used directly; Tauri provides the async runtime. Avoid the
 # heavy "full" feature set (net/fs/process/io) to keep the binary lean.
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
-enigo = "0.2"
+# x11rb instead of the default libxdo backend: libxdo's soname differs between
+# distros, so linking it would tie the Linux build to the build machine.
+enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
 # Only System::boot_time() is used — disable default components (disk/net/process).
-sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 base64 = "0.22"
-urlencoding = "2.1"
-# Image clipboard support: encode/decode common formats + thumbnails, content hashing for dedup.
+# Decodes stored images to put them back on the clipboard.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-sha2 = "0.10"
-# Field-level encryption for sensitive (masked) clipboard items.
-aes-gcm = "0.10"
 getrandom = "0.2"
 
 # The updater is desktop-only; keep it out of any future mobile build.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
+
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.25"

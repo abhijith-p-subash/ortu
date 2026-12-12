@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Ortu",
-  "version": "2.1.0",
+  "mainBinaryName": "ortu",
+  "version": "2.2.4",
   "identifier": "com.ortu.clipboard",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -32,9 +33,9 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/abhijith-p-subash/ortu/releases/latest/download/latest.json"
+        "https://github.com/rafaelameijeiras/ortu/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIzRTU4OTRFN0EyQjI2MjMKUldRakppdDZUb25sczdOc2RDRVBDQmszTlBHdXMxT2EwTGhkL3kwdTJDMEhNcUxNT2ljcSt0S1QK"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI4QUM0RDNEOENFRkNFMDEKUldRQnp1K01QVTJzS09oN3ZzZ0R6TjFHbDRIRVlkWFRDMkxLWndTL3MxV2hBQm5lUUgwbGsvL0cK"
     }
   },
   "bundle": {
@@ -56,6 +57,9 @@
       "nsis": {
         "installerHooks": "src/installer.nsh"
       }
+    },
+    "macOS": {
+      "signingIdentity": "-"
     }
   }
 }

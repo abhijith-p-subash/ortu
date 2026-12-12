@@ -18,6 +18,7 @@
 use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::db::ClipboardDB;
 use crate::startup_trace;
 
 /// Passed by the startup entry so a login launch goes straight to the tray
@@ -29,8 +30,17 @@ pub fn launched_hidden() -> bool {
     std::env::args().any(|arg| arg == HIDDEN_FLAG)
 }
 
+/// `launch_at_login` setting key.
+pub const SETTING: &str = "launch_at_login";
+
+/// On unless explicitly turned off.
+fn wanted(setting: Option<&str>) -> bool {
+    setting != Some("0")
+}
+
 /// Creates the startup entry when it is missing and rewrites it when it no
-/// longer points at this build. No-op on debug builds, which must never claim
+/// longer points at this build, or removes it if the user turned launching at
+/// login off. No-op on debug builds, which must never claim
 /// the user's login — see the module docs.
 pub fn sync(app: &AppHandle) {
     if cfg!(debug_assertions) {
@@ -47,6 +57,17 @@ pub fn sync(app: &AppHandle) {
             return;
         }
     };
+
+    let setting = app.state::<ClipboardDB>().get_setting(SETTING);
+    if !wanted(setting.ok().flatten().as_deref()) {
+        if registered {
+            match manager.disable() {
+                Ok(()) => startup_trace("autostart: startup entry removed"),
+                Err(e) => log::error!("Failed to disable autostart: {e}"),
+            }
+        }
+        return;
+    }
 
     let stale = registered && entry_is_stale(app);
     if registered && !stale {
@@ -154,4 +175,14 @@ fn read_entry(app: &AppHandle) -> Option<String> {
         .ok()?
         .get_value::<String, _>(app.package_info().name.as_str())
         .ok()
+}
+
+#[cfg(test)]
+mod setting_tests {
+    #[test]
+    fn launches_at_login_unless_turned_off() {
+        assert!(super::wanted(None));
+        assert!(super::wanted(Some("1")));
+        assert!(!super::wanted(Some("0")));
+    }
 }
